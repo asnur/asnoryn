@@ -1,0 +1,32 @@
+//! Asnoryn SDK: config, logging, database and cache behind one entry point.
+//!
+//! ```no_run
+//! use asnoryn::prelude::*;
+//!
+//! # async fn run() -> asnoryn::Result<()> {
+//! Asnoryn::from_env()?.boot().await?;
+//!
+//! Log::info("booted");
+//! Cache::set("greeting", "hello", None).await?;
+//! DB::ping().await?;
+//!
+//! Asnoryn::shutdown().await;
+//! # Ok(())
+//! # }
+//! ```
+
+mod app;
+pub mod facades;
+
+pub use asnoryn_cache as cache;
+pub use asnoryn_config as config;
+pub use asnoryn_core::error::{AsnorynError, Result};
+pub use asnoryn_database as database;
+pub use asnoryn_logging as logging;
+
+pub use crate::app::Asnoryn;
+
+pub mod prelude {
+    pub use crate::facades::{Cache, Config, DB, Log};
+    pub use crate::{Asnoryn, AsnorynError, Result};
+}

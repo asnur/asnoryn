@@ -1,0 +1,22 @@
+[package]
+name = "asnoryn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Modular backend SDK for Rust: config, logging, database and cache with Laravel-style facades"
+readme = "../../README.md"
+keywords = ["sdk", "backend", "facade", "config", "cache"]
+categories = ["web-programming", "config", "database", "caching"]
+
+[dependencies]
+asnoryn-cache.workspace = true
+asnoryn-config.workspace = true
+asnoryn-core.workspace = true
+asnoryn-database.workspace = true
+asnoryn-logging.workspace = true
+tracing = "0.1.44"
+
+[dev-dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }

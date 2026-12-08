@@ -1,0 +1,15 @@
+[package]
+name = "asnoryn-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Load env vars and .env files into typed structs, part of the Asnoryn SDK"
+keywords = ["asnoryn", "config", "env", "dotenv"]
+categories = ["config"]
+
+[dependencies]
+asnoryn-core.workspace = true
+dotenvy = "0.15"
+envy = "0.4.2"
+serde = { version = "1.0.229", features = ["derive"] }

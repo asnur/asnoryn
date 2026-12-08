@@ -1,0 +1,20 @@
+[package]
+name = "asnoryn-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Redis and Memcached cache stores behind one trait, part of the Asnoryn SDK"
+keywords = ["asnoryn", "cache", "redis", "memcached"]
+categories = ["caching"]
+
+[dependencies]
+asnoryn-core.workspace = true
+async-memcached = "0.11.1"
+async-trait = "0.1.92"
+redis = { version = "1.8.4", features = ["tokio-comp", "connection-manager"] }
+serde = { version = "1.0.229", features = ["derive"] }
+tokio = { version = "1.54.1", features = ["sync"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }

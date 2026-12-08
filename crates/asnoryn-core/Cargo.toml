@@ -1,0 +1,12 @@
+[package]
+name = "asnoryn-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared error and result types for the Asnoryn SDK"
+keywords = ["asnoryn", "error"]
+categories = ["rust-patterns"]
+
+[dependencies]
+thiserror = "2.0.21"

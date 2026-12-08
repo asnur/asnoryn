@@ -1,0 +1,18 @@
+[package]
+name = "asnoryn-database"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "PostgreSQL and MySQL connections behind one trait, part of the Asnoryn SDK"
+keywords = ["asnoryn", "database", "postgres", "mysql", "sqlx"]
+categories = ["database"]
+
+[dependencies]
+asnoryn-core.workspace = true
+async-trait = "0.1.92"
+serde = { version = "1.0.229", features = ["derive"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "mysql"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
