@@ -34,7 +34,7 @@ checksum = "03918c3dbd7701a85c6b9887732e2921175f26c350b4563841d0958c21d57e6d"
 
 [[package]]
 name = "asnoryn"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "asnoryn-cache",
  "asnoryn-config",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "asnoryn-cache"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "asnoryn-core",
  "async-memcached",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "asnoryn-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "asnoryn-core",
  "dotenvy",
@@ -73,14 +73,14 @@ dependencies = [
 
 [[package]]
 name = "asnoryn-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "asnoryn-database"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "asnoryn-core",
  "async-trait",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "asnoryn-http"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "axum-core",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "asnoryn-logging"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "asnoryn-core",
  "serde",

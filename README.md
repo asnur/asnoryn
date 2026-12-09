@@ -72,11 +72,9 @@ Each crate can be used on its own. Most apps only need `asnoryn`.
 
 ## Installation
 
-Asnoryn is not published to crates.io yet. Add it as a path or git dependency:
-
 ```toml
 [dependencies]
-asnoryn = { path = "../asnoryn/crates/asnoryn" }
+asnoryn = "0.1"                                  # or features = ["validator"]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde = { version = "1", features = ["derive"] } # only if you bind your own config structs
 ```
