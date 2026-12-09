@@ -43,13 +43,17 @@ async fn main() -> asnoryn::Result<()> {
   - [x] Noop driver
   - [x] `get` / `set` with TTL / `delete` / `ping`
 - [x] **Facades:** `Config`, `Log`, `DB`, `Cache`, plus the `Asnoryn` bootstrapper
+- [x] **HTTP middleware** (tower layers, works with axum / tonic / hyper)
+  - [x] Request ID: keeps the client's `x-request-id` or fills it with a UUID v4, and adds it to every log of that request
+  - [x] Require user ID: rejects requests without `x-user-id` with `401 Unauthorized`, and adds `user_id` to every log of that request
+- [x] **HTTP response format:** standard JSON envelope, pagination metadata, `HttpError` trait for app errors, `validator` integration
 - [x] **Examples** for every component
 
 ### Planned
 
 - [ ] **Queue:** background jobs
 - [ ] **Scheduler:** recurring tasks
-- [ ] **HTTP middleware**
+- [ ] **More HTTP middleware**
 - [ ] **Macros**
 
 ## Crates
@@ -62,6 +66,7 @@ async fn main() -> asnoryn::Result<()> {
 | [`asnoryn-logging`](crates/asnoryn-logging) | Logger setup on top of `tracing` |
 | [`asnoryn-database`](crates/asnoryn-database) | PostgreSQL / MySQL / noop connections |
 | [`asnoryn-cache`](crates/asnoryn-cache) | Redis / Memcached / noop cache stores |
+| [`asnoryn-http`](crates/asnoryn-http) | HTTP middleware as tower layers, standard JSON response format |
 
 Each crate can be used on its own. Most apps only need `asnoryn`.
 
@@ -180,6 +185,104 @@ Values are strings; serialize structured data yourself, e.g. with `serde_json`.
 
 The Memcached driver uses a single connection shared through a lock, so it can become a bottleneck under heavy concurrency.
 
+### HTTP middleware
+
+`RequestIdLayer` keeps the client's `x-request-id`, or generates a UUID v4 when the header is missing, empty, longer than 128 characters or not visible ASCII. The id is set on the request headers (to forward to other services), in request extensions, and in `metadata.request_id` of every [`JsonResponse`](#http-responses). It is not added as a response header. Anywhere inside the request, including usecases and repositories, `RequestId::current()` returns it without passing it down:
+
+```rust
+use asnoryn::http::middleware::{RequestId, RequestIdLayer};
+use axum::{Extension, Router, routing::get};
+
+async fn hello(Extension(id): Extension<RequestId>) -> String {
+    format!("request id: {id}")
+}
+
+let app = Router::new()
+    .route("/", get(hello))
+    .layer(RequestIdLayer::new()); // or RequestIdLayer::with_header(...)
+```
+
+Each request also runs inside a `request` tracing span with `request_id`, `method` and `path`, much like Go's `context`. Every log written while handling the request includes them, even from functions that never see the request:
+
+```
+INFO request: app: user found request_id="abc-123" method=GET path="/users/7"
+```
+
+Work moved to `tokio::spawn` leaves the span; wrap it with `.in_current_span()` from `tracing::Instrument` to keep the id.
+
+`RequireUserIdLayer` rejects requests without a valid `x-user-id` header with `401 Unauthorized` in the [standard response format](#http-responses). Accepted requests get a `UserId` in request extensions and `user_id` in every log:
+
+```rust
+use asnoryn::http::middleware::{RequestIdLayer, RequireUserIdLayer, UserId};
+
+async fn me(Extension(user): Extension<UserId>) -> JsonResponse<String> {
+    JsonResponse::ok(user.to_string())
+}
+
+let protected = Router::new()
+    .route("/me", get(me))
+    .route_layer(RequireUserIdLayer::new()); // only routes above it
+
+let app = Router::new()
+    .route("/health", get(health))           // public
+    .merge(protected)
+    .layer(RequestIdLayer::new());           // outermost, so 401s get metadata.request_id too
+```
+
+`RequireUserIdLayer` only checks that the header is present; it does not verify who the user is. Use it behind a gateway that authenticates the user, sets `x-user-id`, and strips any `x-user-id` sent by clients. Otherwise anyone can claim any user id.
+
+### HTTP responses
+
+Every response uses one envelope:
+
+```json
+{ "data": { "id": 1 }, "error": null, "success": true, "metadata": { "request_id": "3afb5923-..." } }
+{ "data": [...], "error": null, "success": true, "metadata": { "page": 1, "limit": 10, "total_data": 25, "total_page": 3, "request_id": "3afb5923-..." } }
+{ "data": null, "error": { "message_title": "Topic Not Found", "message": "The requested topic does not exist.", "code": 404, "error_code": "err_topic_not_found" }, "success": false, "metadata": { "request_id": "3afb5923-..." } }
+```
+
+`metadata.request_id` is filled automatically behind `RequestIdLayer`, and left out without it.
+
+With axum, handlers return `JsonResponse` directly:
+
+```rust
+use asnoryn::http::response::{JsonResponse, Metadata};
+
+async fn list() -> JsonResponse<Vec<Topic>> {
+    JsonResponse::ok(topics).with_metadata(Metadata::paginate(page, limit, total))
+}
+
+async fn create() -> Result<JsonResponse<Topic>, AppError> {
+    Ok(JsonResponse::created(topic))
+}
+```
+
+Your error type stays in your app. Implement `HttpError` to map it to the envelope:
+
+```rust
+use asnoryn::http::response::{ErrorField, HttpError, JsonResponse};
+
+impl HttpError for AppError {
+    fn status_code(&self) -> StatusCode { /* NOT_FOUND, BAD_REQUEST, ... */ }
+    fn message(&self) -> String { /* message for the client */ }
+    // optional: title(), error_code() (defaults to Display), fields()
+    fn fields(&self) -> Vec<ErrorField> {
+        match self {
+            AppError::Validation(errors) => ErrorField::from_validation(errors),
+            _ => Vec::new(),
+        }
+    }
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        JsonResponse::error(&self).into_response()
+    }
+}
+```
+
+When `fields()` is not empty, the first reason becomes `message`. `ErrorField::from_validation` needs the `validator` feature: `asnoryn = { version = "...", features = ["validator"] }`.
+
 ### Without facades
 
 Every component also works as a plain value you pass around, which suits dependency injection and tests:
@@ -222,6 +325,9 @@ ENV_FILE=crates/asnoryn/examples/.env.example cargo run -p asnoryn --example fac
 | [`cache`](crates/asnoryn/examples/cache.rs) | Cache-aside pattern without facades |
 | [`database`](crates/asnoryn/examples/database.rs) | Connecting and querying through the pool |
 | [`facades`](crates/asnoryn/examples/facades.rs) | Booting once and using every facade |
+| [`http_request_id`](crates/asnoryn/examples/http_request_id.rs) | Request ID middleware in an axum server |
+| [`http_response`](crates/asnoryn/examples/http_response.rs) | Standard JSON responses, pagination, app and validation errors |
+| [`http_auth`](crates/asnoryn/examples/http_auth.rs) | Public and protected routes with `RequireUserIdLayer` |
 
 The example env file uses the `noop` drivers, so every example runs without any server. Switch the drivers in that file to try a real backend.
 

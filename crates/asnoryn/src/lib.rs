@@ -22,6 +22,7 @@ pub use asnoryn_cache as cache;
 pub use asnoryn_config as config;
 pub use asnoryn_core::error::{AsnorynError, Result};
 pub use asnoryn_database as database;
+pub use asnoryn_http as http;
 pub use asnoryn_logging as logging;
 
 pub use crate::app::Asnoryn;

@@ -14,4 +14,5 @@ asnoryn-cache = { path = "crates/asnoryn-cache", version = "0.1.0" }
 asnoryn-config = { path = "crates/asnoryn-config", version = "0.1.0" }
 asnoryn-core = { path = "crates/asnoryn-core", version = "0.1.0" }
 asnoryn-database = { path = "crates/asnoryn-database", version = "0.1.0" }
+asnoryn-http = { path = "crates/asnoryn-http", version = "0.1.0" }
 asnoryn-logging = { path = "crates/asnoryn-logging", version = "0.1.0" }

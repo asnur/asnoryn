@@ -14,9 +14,17 @@ asnoryn-cache.workspace = true
 asnoryn-config.workspace = true
 asnoryn-core.workspace = true
 asnoryn-database.workspace = true
+asnoryn-http.workspace = true
 asnoryn-logging.workspace = true
 tracing = "0.1.44"
 
 [dev-dependencies]
+asnoryn-http = { workspace = true, features = ["validator"] }
+axum = "0.8.9"
 serde = { version = "1.0.229", features = ["derive"] }
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread"] }
+validator = { version = "0.21.0", features = ["derive"] }
+
+[features]
+# `ErrorField::from_validation` for errors from the `validator` crate.
+validator = ["asnoryn-http/validator"]
