@@ -10,7 +10,7 @@ use tower_layer::Layer;
 use tower_service::Service;
 use tracing::Span;
 
-use super::is_valid;
+use super::{is_valid, span_for};
 use crate::response::{HttpError, JsonResponse};
 
 pub const USER_ID_HEADER: HeaderName = HeaderName::from_static("x-user-id");
@@ -35,7 +35,8 @@ impl fmt::Display for UserId {
 
 /// Rejects requests without a valid `x-user-id` header with `401 Unauthorized`
 /// in the standard JSON format; otherwise stores [`UserId`] in request extensions
-/// and runs the request inside an `auth` span carrying `user_id`.
+/// and runs the request inside an `auth` span carrying `user_id`. Inside
+/// [`HttpTraceLayer`](super::HttpTraceLayer), `user_id` goes on its span instead.
 ///
 /// It only checks that the header is present: put it behind a gateway that
 /// authenticates the user and sets the header, and strips it from client requests.
@@ -109,7 +110,11 @@ where
             };
         };
 
-        let span = tracing::info_span!("auth", user_id = %user_id);
+        let span = span_for(
+            "user_id",
+            &user_id,
+            || tracing::info_span!("auth", user_id = %user_id),
+        );
         req.extensions_mut().insert(UserId(user_id));
         let future = span.in_scope(|| self.inner.call(req));
 
@@ -246,7 +251,11 @@ mod tests {
     async fn rejects_empty_or_too_long_header() {
         for value in ["", &"x".repeat(129)] {
             let response = send(RequireUserIdLayer::new(), Some(("x-user-id", value))).await;
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{value:?} was accepted");
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{value:?} was accepted"
+            );
         }
     }
 
@@ -258,7 +267,12 @@ mod tests {
             .layer(RequestIdLayer::new())
             .layer(RequireUserIdLayer::new())
             .service(service_fn(handler))
-            .oneshot(Request::builder().header("x-request-id", "abc-123").body(()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .header("x-request-id", "abc-123")
+                    .body(())
+                    .unwrap(),
+            )
             .await
             .unwrap();
 
@@ -270,7 +284,12 @@ mod tests {
     async fn custom_header() {
         let layer = RequireUserIdLayer::with_header(HeaderName::from_static("x-account-id"));
 
-        assert_eq!(send(layer.clone(), Some(("x-account-id", "7"))).await.body(), b"7");
+        assert_eq!(
+            send(layer.clone(), Some(("x-account-id", "7")))
+                .await
+                .body(),
+            b"7"
+        );
         assert_eq!(
             send(layer, Some(("x-user-id", "7"))).await.status(),
             StatusCode::UNAUTHORIZED

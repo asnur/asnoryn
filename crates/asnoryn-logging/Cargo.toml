@@ -4,12 +4,24 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "tracing-based logger setup driven by env vars, part of the Asnoryn SDK"
-keywords = ["asnoryn", "logging", "tracing"]
+description = "tracing-based logger setup driven by env vars, with OpenTelemetry trace export, part of the Asnoryn SDK"
+keywords = ["asnoryn", "logging", "tracing", "opentelemetry"]
 categories = ["development-tools::debugging"]
 
 [dependencies]
 asnoryn-core.workspace = true
+opentelemetry = { version = "0.33.0", optional = true }
+opentelemetry-otlp = { version = "0.33.0", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"], optional = true }
+opentelemetry_sdk = { version = "0.33.0", optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
 tracing = "0.1.44"
+tracing-opentelemetry = { version = "0.34.0", optional = true }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
+
+[dev-dependencies]
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+
+[features]
+# Export spans over OTLP/HTTP: `TracingConfig`, `init_with_tracing`, `Tracer`.
+otel = ["dep:opentelemetry", "dep:opentelemetry-otlp", "dep:opentelemetry_sdk", "dep:tracing-opentelemetry"]

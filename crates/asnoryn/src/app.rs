@@ -5,9 +5,13 @@ use asnoryn_config::Config;
 use asnoryn_core::error::{AsnorynError, Result};
 use asnoryn_database::{Database, DatabaseConfig};
 use asnoryn_logging::LoggingConfig;
+#[cfg(feature = "otel")]
+use asnoryn_logging::{Tracer, TracingConfig};
 
 pub(crate) static DATABASE: OnceLock<Database> = OnceLock::new();
 pub(crate) static CACHE: OnceLock<Cache> = OnceLock::new();
+#[cfg(feature = "otel")]
+static TRACER: OnceLock<Tracer> = OnceLock::new();
 
 /// Boots the components you enable, so the facades can reach them.
 ///
@@ -15,6 +19,8 @@ pub(crate) static CACHE: OnceLock<Cache> = OnceLock::new();
 #[derive(Debug, Default)]
 pub struct Asnoryn {
     logging: Option<LoggingConfig>,
+    #[cfg(feature = "otel")]
+    tracing: Option<TracingConfig>,
     database: Option<DatabaseConfig>,
     cache: Option<CacheConfig>,
 }
@@ -24,17 +30,31 @@ impl Asnoryn {
         Self::default()
     }
 
-    /// Enable every component from env: `LOG_*`, `DB_*` and `CACHE_*`.
+    /// Enable every component from env: `LOG_*`, `DB_*` and `CACHE_*`, plus
+    /// `TRACING_*` with the `otel` feature.
     /// Fails if a required var such as `DB_DRIVER` or `CACHE_DRIVER` is missing.
     pub fn from_env() -> Result<Self> {
-        Ok(Self::new()
+        let app = Self::new()
             .with_logging(Config::load_prefixed("LOG_")?)
             .with_database(Config::load_prefixed("DB_")?)
-            .with_cache(Config::load_prefixed("CACHE_")?))
+            .with_cache(Config::load_prefixed("CACHE_")?);
+
+        #[cfg(feature = "otel")]
+        let app = app.with_tracing(Config::load_prefixed("TRACING_")?);
+
+        Ok(app)
     }
 
     pub fn with_logging(mut self, config: LoggingConfig) -> Self {
         self.logging = Some(config);
+        self
+    }
+
+    /// Export spans over OTLP/HTTP when `config.enabled`. Logs use the logging
+    /// config, or its defaults when logging was not enabled.
+    #[cfg(feature = "otel")]
+    pub fn with_tracing(mut self, config: TracingConfig) -> Self {
+        self.tracing = Some(config);
         self
     }
 
@@ -54,9 +74,7 @@ impl Asnoryn {
             return Err(already_booted());
         }
 
-        if let Some(config) = &self.logging {
-            asnoryn_logging::init(config)?;
-        }
+        self.init_logging()?;
 
         if let Some(config) = &self.database {
             let database = asnoryn_database::connect(config).await?;
@@ -73,10 +91,30 @@ impl Asnoryn {
         Ok(())
     }
 
-    /// Close database connections; call before the program exits.
+    fn init_logging(&self) -> Result<()> {
+        #[cfg(feature = "otel")]
+        if let Some(tracing) = &self.tracing {
+            let logging = self.logging.clone().unwrap_or_default();
+            let tracer = asnoryn_logging::init_with_tracing(&logging, tracing)?;
+            return TRACER.set(tracer).map_err(|_| already_booted());
+        }
+
+        match &self.logging {
+            Some(config) => asnoryn_logging::init(config),
+            None => Ok(()),
+        }
+    }
+
+    /// Close database connections and send the spans still buffered; call before
+    /// the program exits.
     pub async fn shutdown() {
         if let Some(database) = DATABASE.get() {
             database.close().await;
+        }
+
+        #[cfg(feature = "otel")]
+        if let Some(Err(e)) = TRACER.get().map(Tracer::shutdown) {
+            tracing::warn!("{e}");
         }
     }
 }

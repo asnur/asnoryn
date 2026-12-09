@@ -1,6 +1,6 @@
 # Asnoryn
 
-A modular Rust SDK for backend services: configuration, logging, database and cache behind one entry point, with Laravel-style facades for quick access.
+A modular Rust SDK for backend services: configuration, logging, distributed tracing, database and cache behind one entry point, with Laravel-style facades for quick access.
 
 ```rust
 use asnoryn::prelude::*;
@@ -30,8 +30,12 @@ async fn main() -> asnoryn::Result<()> {
   - [x] `.env` loading, with a custom file path through `ENV_FILE`
 - [x] **Logging**
   - [x] Built on `tracing`, configurable through `LOG_LEVEL` and `LOG_FORMAT`
-  - [x] `pretty`, `compact` and `json` output
+  - [x] `pretty`, `compact` and flat `json` output (fields at the top level, plus the span list)
   - [x] Per-module filters (`info,sqlx=warn`)
+- [x] **Tracing** (`otel` feature)
+  - [x] Export spans over OTLP/HTTP to Grafana Tempo, Jaeger or an OpenTelemetry collector
+  - [x] W3C `traceparent` propagation, parent-based ratio sampling, `service.name` / `service.version`
+  - [x] Buffered spans flushed on `shutdown()`
 - [x] **Database** (`DatabaseConnection` trait)
   - [x] PostgreSQL driver (sqlx)
   - [x] MySQL driver (sqlx)
@@ -44,9 +48,11 @@ async fn main() -> asnoryn::Result<()> {
   - [x] `get` / `set` with TTL / `delete` / `ping`
 - [x] **Facades:** `Config`, `Log`, `DB`, `Cache`, plus the `Asnoryn` bootstrapper
 - [x] **HTTP middleware** (tower layers, works with axum / tonic / hyper)
+  - [x] HTTP tracing: one server span per request named after its route, OpenTelemetry semantic fields, status and latency log, 5xx marked as errors
   - [x] Request ID: keeps the client's `x-request-id` or fills it with a UUID v4, and adds it to every log of that request
   - [x] Require user ID: rejects requests without `x-user-id` with `401 Unauthorized`, and adds `user_id` to every log of that request
 - [x] **HTTP response format:** standard JSON envelope, pagination metadata, `HttpError` trait for app errors, `validator` integration
+- [x] **HTTP requests:** `ValidJson` / `ValidPath` / `ValidQuery` axum extractors that parse and validate in one step, rejecting bad input with `400` in the standard format
 - [x] **Examples** for every component
 
 ### Planned
@@ -63,10 +69,10 @@ async fn main() -> asnoryn::Result<()> {
 | [`asnoryn`](crates/asnoryn) | Main entry point: re-exports every crate, the `Asnoryn` bootstrapper and facades |
 | [`asnoryn-core`](crates/asnoryn-core) | Shared error and result types |
 | [`asnoryn-config`](crates/asnoryn-config) | Env and `.env` loading into structs |
-| [`asnoryn-logging`](crates/asnoryn-logging) | Logger setup on top of `tracing` |
+| [`asnoryn-logging`](crates/asnoryn-logging) | Logger setup on top of `tracing`, OpenTelemetry span export |
 | [`asnoryn-database`](crates/asnoryn-database) | PostgreSQL / MySQL / noop connections |
 | [`asnoryn-cache`](crates/asnoryn-cache) | Redis / Memcached / noop cache stores |
-| [`asnoryn-http`](crates/asnoryn-http) | HTTP middleware as tower layers, standard JSON response format |
+| [`asnoryn-http`](crates/asnoryn-http) | HTTP middleware as tower layers (tracing, request id, auth), standard JSON response format |
 
 Each crate can be used on its own. Most apps only need `asnoryn`.
 
@@ -74,10 +80,15 @@ Each crate can be used on its own. Most apps only need `asnoryn`.
 
 ```toml
 [dependencies]
-asnoryn = "0.1"                                  # or features = ["validator"]
+asnoryn = { version = "0.2", features = ["otel"] } # features are optional, see below
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-serde = { version = "1", features = ["derive"] } # only if you bind your own config structs
+serde = { version = "1", features = ["derive"] }   # only if you bind your own config structs
 ```
+
+| Feature | Adds |
+|---|---|
+| `otel` | Span export over OTLP/HTTP (`TracingConfig`, `Asnoryn::with_tracing`), and `traceparent` / `trace_id` in `HttpTraceLayer` |
+| `validator` | `ErrorField::from_validation` for errors from the `validator` crate, and the [`ValidJson` / `ValidPath` / `ValidQuery`](#http-requests) extractors |
 
 Requires Rust 1.85 or newer (edition 2024).
 
@@ -94,7 +105,13 @@ Variables already set in the environment always win over the file.
 |---|---|---|
 | `ENV_FILE` | Path to an env file | `.env` lookup |
 | `LOG_LEVEL` | `trace`, `debug`, `info`, `warn`, `error`, `off`, or a filter like `info,sqlx=warn` | `info` |
-| `LOG_FORMAT` | `pretty`, `compact`, `json` | `pretty` |
+| `LOG_FORMAT` | `pretty`, `compact`, `json` (any case) | `pretty` |
+| `TRACING_ENABLED` | `true`, `false` (`otel` feature) | `false` |
+| `TRACING_ENDPOINT` | OTLP/HTTP base URL; `/v1/traces` is appended | `http://localhost:4318` |
+| `TRACING_SERVICE_NAME` | `service.name` in the trace backend | `unknown_service` |
+| `TRACING_SERVICE_VERSION` | `service.version` in the trace backend | not set |
+| `TRACING_SAMPLE_RATE` | `0.0` to `1.0`, share of new traces kept | `1.0` |
+| `TRACING_TIMEOUT_SECS` | seconds per export | `10` |
 | `DB_DRIVER` | `postgres`, `mysql`, `noop` | required |
 | `DB_URL` | e.g. `postgres://user:pass@host:5432/db` | required unless `noop` |
 | `DB_MAX_CONNECTIONS` | number | `10` |
@@ -109,7 +126,7 @@ See [`crates/asnoryn/examples/.env.example`](crates/asnoryn/examples/.env.exampl
 
 ### Booting
 
-`Asnoryn::from_env()` enables logging, database and cache from the variables above. To enable only some components, build it yourself:
+`Asnoryn::from_env()` enables logging, database and cache from the variables above, plus tracing with the `otel` feature. To enable only some components, build it yourself:
 
 ```rust
 Asnoryn::new()
@@ -154,6 +171,32 @@ Log::warn("plain message");                   // facade
 
 Prefer the macros when you need structured fields or the caller's module in the output. The `Log` facade logs under the `app` target.
 
+With `LOG_FORMAT=json`, each line is one flat object: the message and its fields sit next to `timestamp`, `level` and `target`, so log collectors query `user_id` rather than `fields.user_id`. `span` is the innermost span and `spans` lists every span from the root, which is where `request_id` and `trace_id` from the [HTTP middleware](#http-middleware) appear:
+
+```json
+{"timestamp":"…","level":"INFO","message":"user created","user_id":42,"target":"my_app::users","span":{"name":"create_user"},"spans":[{"name":"http.request","otel.name":"POST /users","request_id":"3afb5923-…","trace_id":"4bf92f35…"},{"name":"create_user"}]}
+```
+
+### Tracing
+
+With the `otel` feature, spans are exported over OTLP/HTTP to Grafana Tempo, Jaeger or an OpenTelemetry collector. `#[instrument]` functions become child spans of the request span from [`HttpTraceLayer`](#http-middleware), all in one trace:
+
+```rust
+Asnoryn::new()
+    .with_logging(Config::load_prefixed("LOG_")?)
+    .with_tracing(Config::load_prefixed("TRACING_")?) // TRACING_ENABLED=true to export
+    .boot()
+    .await?;
+
+// ... serve requests ...
+
+Asnoryn::shutdown().await; // sends the spans still buffered
+```
+
+Without facades, `logging::init_with_tracing(&log_config, &tracing_config)?` sets up the same logger and returns a `Tracer`; call `tracer.shutdown()` before exiting.
+
+`LOG_LEVEL` decides which spans exist, so `LOG_LEVEL=warn` exports no `info` spans either. Requests that carry a `traceparent` header keep the caller's sampling decision; `TRACING_SAMPLE_RATE` applies to traces that start in this service. The exporter speaks plain HTTP; put a collector next to the service for TLS endpoints.
+
 ### Database
 
 ```rust
@@ -185,6 +228,21 @@ The Memcached driver uses a single connection shared through a lock, so it can b
 
 ### HTTP middleware
 
+`HttpTraceLayer` opens one `http.request` span per request, named after the method and route (`GET /topics/{id}`) with OpenTelemetry HTTP fields (`http.request.method`, `http.route`, `url.path`, `http.response.status_code`), and logs `request finished` with `status` and `latency_ms`. 5xx responses are logged at `ERROR` and mark the span as failed. With the `otel` feature it also joins the caller's trace from `traceparent` and adds `trace_id` to every log of the request.
+
+Make it the outermost layer. `RequestIdLayer` and `RequireUserIdLayer` inside it then record `request_id` and `user_id` on its span instead of opening spans of their own, so each log carries one request span:
+
+```rust
+use asnoryn::http::middleware::{HttpTraceLayer, RequestIdLayer};
+
+let app = Router::new()
+    .route("/topics/{id}", get(show_topic))
+    .layer(RequestIdLayer::new())
+    .layer(HttpTraceLayer::new()); // added last = runs first
+```
+
+The route comes from axum's `MatchedPath`, which only layers added with `Router::layer` or `route_layer` can see. Elsewhere, and for unmatched paths, the span is named after the method alone, so ids in raw paths do not create one span name each.
+
 `RequestIdLayer` keeps the client's `x-request-id`, or generates a UUID v4 when the header is missing, empty, longer than 128 characters or not visible ASCII. The id is set on the request headers (to forward to other services), in request extensions, and in `metadata.request_id` of every [`JsonResponse`](#http-responses). It is not added as a response header. Anywhere inside the request, including usecases and repositories, `RequestId::current()` returns it without passing it down:
 
 ```rust
@@ -200,7 +258,7 @@ let app = Router::new()
     .layer(RequestIdLayer::new()); // or RequestIdLayer::with_header(...)
 ```
 
-Each request also runs inside a `request` tracing span with `request_id`, `method` and `path`, much like Go's `context`. Every log written while handling the request includes them, even from functions that never see the request:
+Without `HttpTraceLayer`, each request runs inside a `request` tracing span with `request_id`, `method` and `path`, much like Go's `context`. Every log written while handling the request includes them, even from functions that never see the request:
 
 ```
 INFO request: app: user found request_id="abc-123" method=GET path="/users/7"
@@ -281,6 +339,33 @@ impl IntoResponse for AppError {
 
 When `fields()` is not empty, the first reason becomes `message`. `ErrorField::from_validation` needs the `validator` feature: `asnoryn = { version = "...", features = ["validator"] }`.
 
+### HTTP requests
+
+With the `validator` feature, `ValidJson`, `ValidPath` and `ValidQuery` replace axum's `Json`, `Path` and `Query`: they deserialize, then run the `#[validate(...)]` rules, so a handler only runs with valid input:
+
+```rust
+use asnoryn::http::request::{ValidJson, ValidPath, ValidQuery};
+use serde::Deserialize;
+use validator::Validate;
+
+#[derive(Deserialize, Validate)]
+struct CreateTopic {
+    #[validate(length(min = 1, max = 100, message = "name must be 1-100 characters"))]
+    name: String,
+}
+
+async fn create(ValidJson(req): ValidJson<CreateTopic>) -> JsonResponse<Topic> { /* ... */ }
+async fn show(ValidPath(path): ValidPath<TopicPath>) -> JsonResponse<Topic> { /* ... */ }
+async fn list(ValidQuery(query): ValidQuery<ListQuery>) -> JsonResponse<Vec<Topic>> { /* ... */ }
+```
+
+Bad input is rejected with `400 Bad Request` in the [standard format](#http-responses), through `RequestRejection`:
+
+| Cause | `error_code` | `message` | `errors` |
+|---|---|---|---|
+| Body, path or query cannot be parsed (bad JSON, wrong type, missing field) | `err_bad_request` | the parser's reason | none |
+| A validation rule fails | `err_validation` | the first rule's message | one entry per failed rule |
+
 ### Without facades
 
 Every component also works as a plain value you pass around, which suits dependency injection and tests:
@@ -326,6 +411,7 @@ ENV_FILE=crates/asnoryn/examples/.env.example cargo run -p asnoryn --example fac
 | [`http_request_id`](crates/asnoryn/examples/http_request_id.rs) | Request ID middleware in an axum server |
 | [`http_response`](crates/asnoryn/examples/http_response.rs) | Standard JSON responses, pagination, app and validation errors |
 | [`http_auth`](crates/asnoryn/examples/http_auth.rs) | Public and protected routes with `RequireUserIdLayer` |
+| [`http_trace`](crates/asnoryn/examples/http_trace.rs) | Request spans exported to Tempo / Jaeger; needs `--features otel` |
 
 The example env file uses the `noop` drivers, so every example runs without any server. Switch the drivers in that file to try a real backend.
 
@@ -333,7 +419,8 @@ The example env file uses the `noop` drivers, so every example runs without any 
 
 ```bash
 cargo test --workspace
-cargo clippy --workspace --all-targets
+cargo test --workspace --all-features
+cargo clippy --workspace --all-targets --all-features
 ```
 
 Tests against real backends are skipped unless these variables are set:

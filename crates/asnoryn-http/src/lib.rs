@@ -1,5 +1,7 @@
 //! HTTP middleware as tower layers (works with axum, tonic, hyper and any tower
-//! stack), plus the standard JSON response format.
+//! stack), the standard JSON response format, and validating request extractors.
 
 pub mod middleware;
+#[cfg(all(feature = "axum", feature = "validator"))]
+pub mod request;
 pub mod response;

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Modular backend SDK for Rust: config, logging, database and cache with Laravel-style facades"
+description = "Modular backend SDK for Rust: config, logging, tracing, database and cache with Laravel-style facades"
 readme = "../../README.md"
 keywords = ["sdk", "backend", "facade", "config", "cache"]
 categories = ["web-programming", "config", "database", "caching"]
@@ -22,9 +22,16 @@ tracing = "0.1.44"
 asnoryn-http = { workspace = true, features = ["validator"] }
 axum = "0.8.9"
 serde = { version = "1.0.229", features = ["derive"] }
-tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread"] }
+tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal"] }
 validator = { version = "0.21.0", features = ["derive"] }
 
 [features]
+# Export spans to Tempo / Jaeger / an OpenTelemetry collector over OTLP/HTTP, and
+# continue the caller's trace in `HttpTraceLayer`.
+otel = ["asnoryn-logging/otel", "asnoryn-http/otel"]
 # `ErrorField::from_validation` for errors from the `validator` crate.
 validator = ["asnoryn-http/validator"]
+
+[[example]]
+name = "http_trace"
+required-features = ["otel"]

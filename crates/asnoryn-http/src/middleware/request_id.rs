@@ -11,7 +11,7 @@ use tower_service::Service;
 use tracing::Span;
 use uuid::Uuid;
 
-use super::is_valid;
+use super::{is_valid, span_for};
 
 pub const REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
 
@@ -77,7 +77,8 @@ impl Drop for CurrentGuard {
 ///
 /// The request runs inside a `request` tracing span carrying `request_id`, `method`
 /// and `path`, so every log written while handling it includes them, like Go's
-/// `context`. Work moved to `tokio::spawn` leaves the span unless wrapped with
+/// `context`. Inside [`HttpTraceLayer`](super::HttpTraceLayer), `request_id` goes on
+/// its span instead. Work moved to `tokio::spawn` leaves the span unless wrapped with
 /// `tracing::Instrument::in_current_span`.
 #[derive(Debug, Clone)]
 pub struct RequestIdLayer {
@@ -142,12 +143,14 @@ where
         let request_id = RequestId(id);
         req.extensions_mut().insert(request_id.clone());
 
-        let span = tracing::info_span!(
-            "request",
-            request_id = request_id.as_str(),
-            method = %req.method(),
-            path = req.uri().path(),
-        );
+        let span = span_for("request_id", request_id.as_str(), || {
+            tracing::info_span!(
+                "request",
+                request_id = request_id.as_str(),
+                method = %req.method(),
+                path = req.uri().path(),
+            )
+        });
         let inner = {
             let _current = CurrentGuard::enter(&request_id);
             span.in_scope(|| self.inner.call(req))
@@ -252,49 +255,7 @@ mod tests {
         assert_eq!(RequestId::current(), None);
     }
 
-    #[derive(Clone, Default)]
-    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Captured {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().write(buf)
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// Logs without knowing the request id, like a service called by a handler.
-    async fn nested_work() {
-        tracing::info!("nested work done");
-    }
-
-    #[tokio::test]
-    async fn logs_inside_request_carry_request_id() {
-        let logs = Captured::default();
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
-
-        let service = service_fn(|_req: Request<()>| async {
-            nested_work().await;
-            Ok::<_, Infallible>(Response::new(String::new()))
-        });
-        ServiceBuilder::new()
-            .layer(RequestIdLayer::new())
-            .service(service)
-            .oneshot(request(Some("abc-123")))
-            .await
-            .unwrap();
-
-        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-        assert!(logs.contains("nested work done"), "{logs}");
-        assert!(logs.contains("request_id=\"abc-123\""), "{logs}");
-    }
+    // Log output of the `request` span is tested in tests/request_id_logs.rs.
 
     #[tokio::test]
     async fn every_request_gets_a_new_id() {
