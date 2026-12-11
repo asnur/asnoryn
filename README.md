@@ -169,13 +169,37 @@ logging::info!(user_id = 42, "user created"); // structured fields
 Log::warn("plain message");                   // facade
 ```
 
-Prefer the macros when you need structured fields or the caller's module in the output. The `Log` facade logs under the `app` target.
+Prefer the macros when you need structured fields or the caller's module as the target. The `Log` facade logs under the `app` target; its file and line still point at the code calling it.
 
-With `LOG_FORMAT=json`, each line is one flat object: the message and its fields sit next to `timestamp`, `level` and `target`, so log collectors query `user_id` rather than `fields.user_id`. `span` is the innermost span and `spans` lists every span from the root, which is where `request_id` and `trace_id` from the [HTTP middleware](#http-middleware) appear:
+All three `LOG_FORMAT`s show the same information in the same order: the message, then `request_id`, `trace_id` and `user_id` from the [HTTP middleware](#http-middleware), then the other fields of the event and of every active span, then the path of active spans.
+
+`json`, one flat object per line, for log collectors. They query `request_id` directly instead of digging into nested objects:
 
 ```json
-{"timestamp":"…","level":"INFO","message":"user created","user_id":42,"target":"my_app::users","span":{"name":"create_user"},"spans":[{"name":"http.request","otel.name":"POST /users","request_id":"3afb5923-…","trace_id":"4bf92f35…"},{"name":"create_user"}]}
+{"timestamp":"…","level":"INFO","message":"delete topic","target":"app","request_id":"7d4407a4-…","trace_id":"1aea9a9a…","topic_id":1,"span":"http.request > usecase.topic.Create > usecase.topic.Delete"}
 ```
+
+`compact`, one line per event:
+
+```text
+2026-12-10T11:27:46.868163Z  INFO app: delete topic request_id=7d4407a4-… trace_id=1aea9a9a… topic_id=1 span="http.request > usecase.topic.Create > usecase.topic.Delete"
+```
+
+`pretty`, the default, several lines per event for reading in a terminal:
+
+```text
+  2026-12-10T11:27:46.871910Z  INFO app: delete topic
+    request_id: 7d4407a4-…, trace_id: 1aea9a9a…
+    at src/internal/usecases/topic/delete.rs:22
+    in usecase.topic.Delete with topic_id: 1
+    in usecase.topic.Create
+    in http.request with http.route: /topic
+```
+
+- When an inner span or the event sets a field an outer span also has, the inner value wins.
+- `otel.*` fields are left out of logs; they are only exported with traces.
+- In `json`, a field named `timestamp`, `level`, `message`, `target` or `span` is written as `field.<name>`.
+- Colors are used only when stdout is a terminal, so files and log collectors get plain text.
 
 ### Tracing
 
