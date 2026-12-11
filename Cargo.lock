@@ -40,7 +40,7 @@ checksum = "03918c3dbd7701a85c6b9887732e2921175f26c350b4563841d0958c21d57e6d"
 
 [[package]]
 name = "asnoryn"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "asnoryn-cache",
  "asnoryn-config",
@@ -48,6 +48,8 @@ dependencies = [
  "asnoryn-database",
  "asnoryn-http",
  "asnoryn-logging",
+ "asnoryn-macros",
+ "async-trait",
  "axum",
  "serde",
  "tokio",
@@ -58,19 +60,21 @@ dependencies = [
 
 [[package]]
 name = "asnoryn-cache"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "asnoryn-core",
  "async-memcached",
  "async-trait",
  "redis",
  "serde",
+ "serde_json",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
 name = "asnoryn-config"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "asnoryn-core",
  "dotenvy",
@@ -80,14 +84,14 @@ dependencies = [
 
 [[package]]
 name = "asnoryn-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "asnoryn-database"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "asnoryn-core",
  "async-trait",
@@ -98,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "asnoryn-http"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axum",
  "axum-core",
@@ -122,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "asnoryn-logging"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "asnoryn-core",
  "opentelemetry",
@@ -134,6 +138,15 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "asnoryn-macros"
+version = "0.2.2"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

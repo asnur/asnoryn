@@ -15,6 +15,8 @@
 //! # }
 //! ```
 
+#[doc(hidden)]
+pub mod __private;
 mod app;
 pub mod facades;
 
@@ -24,10 +26,13 @@ pub use asnoryn_core::error::{AsnorynError, Result};
 pub use asnoryn_database as database;
 pub use asnoryn_http as http;
 pub use asnoryn_logging as logging;
+/// Caching attributes: `#[remember(key = "topic:{id}", ttl = 60)]` and
+/// `#[forget(key = "topic:{id}")]`.
+pub use asnoryn_macros::{forget, remember};
 
 pub use crate::app::Asnoryn;
 
 pub mod prelude {
     pub use crate::facades::{Cache, Config, DB, Log};
-    pub use crate::{Asnoryn, AsnorynError, Result};
+    pub use crate::{Asnoryn, AsnorynError, Result, forget, remember};
 }

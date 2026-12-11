@@ -28,6 +28,10 @@ async fn facades_reach_booted_components() {
     assert_eq!(Cache::store().unwrap().name(), "noop");
     Cache::set("key", "value", None).await.unwrap();
     assert_eq!(Cache::get("key").await.unwrap(), None);
+    Cache::set_json("key", &vec![1, 2], None).await.unwrap();
+    assert_eq!(Cache::get_json::<Vec<u8>>("key").await.unwrap(), None);
+    let remembered = Cache::remember("key", None, || async { Ok::<_, String>(7) }).await;
+    assert_eq!(remembered, Ok(7));
 
     Log::info("works without a logger too");
 

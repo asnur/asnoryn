@@ -1,0 +1,17 @@
+[package]
+name = "asnoryn-macros"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Attribute macros for the Asnoryn SDK: #[remember] and #[forget] for caching"
+keywords = ["asnoryn", "cache", "macro", "proc-macro"]
+categories = ["caching", "development-tools::procedural-macro-helpers"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = { version = "2", features = ["full"] }

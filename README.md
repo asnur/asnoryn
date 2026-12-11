@@ -54,13 +54,15 @@ async fn main() -> asnoryn::Result<()> {
 - [x] **HTTP response format:** standard JSON envelope, pagination metadata, `HttpError` trait for app errors, `validator` integration
 - [x] **HTTP requests:** `ValidJson` / `ValidPath` / `ValidQuery` axum extractors that parse and validate in one step, rejecting bad input with `400` in the standard format
 - [x] **Examples** for every component
+- [x] **Macros**
+  - [x] `#[remember]` / `#[forget]`: cache a function's result, or clear cache keys after it succeeds
 
 ### Planned
 
 - [ ] **Queue:** background jobs
 - [ ] **Scheduler:** recurring tasks
 - [ ] **More HTTP middleware**
-- [ ] **Macros**
+- [ ] **More macros**
 
 ## Crates
 
@@ -73,6 +75,7 @@ async fn main() -> asnoryn::Result<()> {
 | [`asnoryn-database`](crates/asnoryn-database) | PostgreSQL / MySQL / noop connections |
 | [`asnoryn-cache`](crates/asnoryn-cache) | Redis / Memcached / noop cache stores |
 | [`asnoryn-http`](crates/asnoryn-http) | HTTP middleware as tower layers (tracing, request id, auth), standard JSON response format |
+| [`asnoryn-macros`](macros) | `#[remember]` and `#[forget]` caching attributes, used through `asnoryn` |
 
 Each crate can be used on its own. Most apps only need `asnoryn`.
 
@@ -246,7 +249,65 @@ let name: Option<String> = Cache::get("user:1").await?;
 Cache::delete("user:1").await?;
 ```
 
-Values are strings; serialize structured data yourself, e.g. with `serde_json`.
+Any `serde` type, such as your own structs, is stored as JSON with the `_json` methods:
+
+```rust
+#[derive(Serialize, Deserialize)]
+struct Topic { id: u64, name: String }
+
+Cache::set_json("topic:1", &topic, Some(Duration::from_secs(60))).await?;
+let topic: Option<Topic> = Cache::get_json("topic:1").await?;
+```
+
+`remember` does cache-aside in one call: it returns the cached value, or runs the closure, caches what it returns and returns it.
+
+```rust
+let topic = Cache::remember("topic:1", Some(Duration::from_secs(60)), || async {
+    repository.find(1).await // Result<Topic, AppError>
+})
+.await?;
+```
+
+- `remember` returns the closure's own error type, so it fits your `AppError` as-is.
+- Errors from the closure are not cached.
+- If the cache fails (server down, a value stored in an older shape of the struct, or a cache that was not booted), `remember` logs a warning and uses the closure instead, so the cache never breaks a request.
+- `get_json` returns an error for a value in another shape; delete the key or change the key name when a cached struct changes shape.
+
+The same methods exist on the `Cache` store (`cache.get_json(..)`, `cache.remember(..)`) when you use it without the facade, and they work with custom drivers too.
+
+#### Caching attributes
+
+`#[remember]` caches what a function returns, and `#[forget]` deletes cache keys after a function succeeds. They work on plain `async fn`s, on methods and on `#[async_trait]` methods:
+
+```rust
+use asnoryn::prelude::*;
+
+#[async_trait]
+impl TopicUsecase for UcTopic {
+    #[remember(key = "topic:{id}", ttl = 60)]
+    #[instrument(name = "usecase.topic.Get", skip_all)]
+    async fn get(&self, id: u64) -> Result<Topic, AppError> {
+        self.repository.find(id).await // runs only on a cache miss
+    }
+
+    #[forget(key = "topic:{id}", key = "topics")]
+    async fn update(&self, id: u64, input: UpdateTopic) -> Result<Topic, AppError> {
+        self.repository.update(id, input).await // keys are deleted only if this is Ok
+    }
+}
+```
+
+| Option | Meaning |
+|---|---|
+| `key` | A string with `{arg}` placeholders (`"topic:{id}"`), or any expression producing a string (`format!("topic:{}", req.id)`). `#[forget]` takes several. |
+| `ttl` | `#[remember]` only. Seconds (`60`) or a `Duration` (`Duration::from_secs(60)`). Omit to keep the value until it is deleted or evicted. |
+| `store` | A cache store to use instead of the `Cache` facade, e.g. `store = self.cache` for a store injected into your usecase. |
+
+- The function must return `Result<T, E>`, and `T` must be `Serialize + Deserialize`. Only `Ok` values are cached.
+- `#[remember]` behaves like `Cache::remember`: a cache failure is logged and the function runs instead.
+- A failed delete in `#[forget]` is logged, never returned.
+- With `#[instrument]`, put the caching attribute above it, so the cache lookup is inside the span too.
+- The prelude exports `asnoryn::Result`, a one-argument alias. If you import the prelude and write `Result<T, AppError>`, add `use std::result::Result;`.
 
 The Memcached driver uses a single connection shared through a lock, so it can become a bottleneck under heavy concurrency.
 

@@ -1,6 +1,7 @@
 mod memcached;
 mod noop;
 mod redis;
+mod typed;
 
 use std::sync::Arc;
 use std::time::Duration;
