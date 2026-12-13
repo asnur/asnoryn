@@ -1,4 +1,5 @@
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use asnoryn_cache::{Cache, CacheConfig};
 use asnoryn_config::Config;
@@ -12,6 +13,9 @@ pub(crate) static DATABASE: OnceLock<Database> = OnceLock::new();
 pub(crate) static CACHE: OnceLock<Cache> = OnceLock::new();
 #[cfg(feature = "otel")]
 static TRACER: OnceLock<Tracer> = OnceLock::new();
+/// Set while a boot runs or after it succeeded.
+static BOOTED: AtomicBool = AtomicBool::new(false);
+static LOGGER: AtomicBool = AtomicBool::new(false);
 
 /// Boots the components you enable, so the facades can reach them.
 ///
@@ -68,30 +72,71 @@ impl Asnoryn {
         self
     }
 
-    /// Logging starts first, so connection attempts are logged. Can be called once.
+    /// Logging starts first, so connection attempts are logged. Succeeds once; after
+    /// a failure nothing is left connected, so it can be called again.
     pub async fn boot(self) -> Result<()> {
-        if DATABASE.get().is_some() || CACHE.get().is_some() {
+        if BOOTED.swap(true, Ordering::SeqCst) {
             return Err(already_booted());
         }
 
+        let result = self.connect_all().await;
+        if result.is_err() {
+            BOOTED.store(false, Ordering::SeqCst);
+        }
+        result
+    }
+
+    /// Connects everything first and publishes to the facades only when all succeeded.
+    async fn connect_all(self) -> Result<()> {
         self.init_logging()?;
 
-        if let Some(config) = &self.database {
-            let database = asnoryn_database::connect(config).await?;
-            tracing::info!(driver = database.name(), "database connected");
+        let database = match &self.database {
+            Some(config) => {
+                let database = asnoryn_database::connect(config).await?;
+                tracing::info!(driver = database.name(), "database connected");
+                Some(database)
+            }
+            None => None,
+        };
+
+        let cache = match &self.cache {
+            Some(config) => match asnoryn_cache::connect(config).await {
+                Ok(cache) => {
+                    tracing::info!(driver = cache.name(), "cache connected");
+                    Some(cache)
+                }
+                Err(e) => {
+                    if let Some(database) = &database {
+                        database.close().await;
+                    }
+                    return Err(e);
+                }
+            },
+            None => None,
+        };
+
+        // `BOOTED` guarantees these are still empty.
+        if let Some(database) = database {
             DATABASE.set(database).map_err(|_| already_booted())?;
         }
-
-        if let Some(config) = &self.cache {
-            let cache = asnoryn_cache::connect(config).await?;
-            tracing::info!(driver = cache.name(), "cache connected");
+        if let Some(cache) = cache {
             CACHE.set(cache).map_err(|_| already_booted())?;
         }
-
         Ok(())
     }
 
+    /// The logger is global and cannot be removed, so a retried boot keeps the one
+    /// installed by the failed attempt.
     fn init_logging(&self) -> Result<()> {
+        if LOGGER.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.install_logger()?;
+        LOGGER.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn install_logger(&self) -> Result<()> {
         #[cfg(feature = "otel")]
         if let Some(tracing) = &self.tracing {
             let logging = self.logging.clone().unwrap_or_default();

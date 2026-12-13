@@ -424,6 +424,8 @@ impl IntoResponse for AppError {
 
 When `fields()` is not empty, the first reason becomes `message`. `ErrorField::from_validation` needs the `validator` feature: `asnoryn = { version = "...", features = ["validator"] }`.
 
+`AsnorynError` already implements `HttpError` as a generic `500` (`err_internal_server`) that hides the internal details, so an app error can wrap it: `AppError::Internal(e) => e.status_code()`. Log the error before responding, since the details are not in the response.
+
 ### HTTP requests
 
 With the `validator` feature, `ValidJson`, `ValidPath` and `ValidQuery` replace axum's `Json`, `Path` and `Query`: they deserialize, then run the `#[validate(...)]` rules, so a handler only runs with valid input:

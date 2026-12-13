@@ -52,7 +52,8 @@ impl CacheStore for RedisCache {
     async fn set(&self, key: &str, value: &str, ttl: Option<Duration>) -> Result<()> {
         let mut conn = self.conn.clone();
         match ttl {
-            Some(ttl) => conn.set_ex::<_, _, ()>(key, value, ttl.as_secs()).await,
+            // Milliseconds, so a TTL under 1s is not rounded to 0, which Redis rejects.
+            Some(ttl) => conn.pset_ex::<_, _, ()>(key, value, ttl_millis(ttl)).await,
             None => conn.set::<_, _, ()>(key, value).await,
         }
         .map_err(cache_error)
@@ -64,5 +65,22 @@ impl CacheStore for RedisCache {
             .del::<_, ()>(key)
             .await
             .map_err(cache_error)
+    }
+}
+
+/// At least 1ms: Redis rejects an expire time of 0.
+fn ttl_millis(ttl: Duration) -> u64 {
+    u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX).max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ttl_under_a_second_is_kept() {
+        assert_eq!(ttl_millis(Duration::from_millis(500)), 500);
+        assert_eq!(ttl_millis(Duration::from_secs(60)), 60_000);
+        assert_eq!(ttl_millis(Duration::ZERO), 1);
     }
 }

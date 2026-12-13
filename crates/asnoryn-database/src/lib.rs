@@ -2,6 +2,7 @@ mod mysql;
 mod noop;
 mod postgres;
 
+use std::fmt;
 use std::sync::Arc;
 
 use asnoryn_core::error::Result;
@@ -25,7 +26,7 @@ pub enum Driver {
 
 /// Can be bound from env, e.g. `Config::load_prefixed::<DatabaseConfig>("DB_")`
 /// reads `DB_DRIVER`, `DB_URL`, `DB_MAX_CONNECTIONS`, ...
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct DatabaseConfig {
     pub driver: Driver,
     /// Not needed for the `noop` driver.
@@ -37,6 +38,19 @@ pub struct DatabaseConfig {
     pub min_connections: u32,
     #[serde(default = "default_acquire_timeout_secs")]
     pub acquire_timeout_secs: u64,
+}
+
+/// Hides `url`, which usually carries the password.
+impl fmt::Debug for DatabaseConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DatabaseConfig")
+            .field("driver", &self.driver)
+            .field("url", &"<redacted>")
+            .field("max_connections", &self.max_connections)
+            .field("min_connections", &self.min_connections)
+            .field("acquire_timeout_secs", &self.acquire_timeout_secs)
+            .finish()
+    }
 }
 
 fn default_max_connections() -> u32 {
@@ -96,6 +110,15 @@ mod tests {
     async fn connect_fails_with_invalid_url() {
         let result = connect(&config(Driver::Postgres, "not-a-url")).await;
         assert!(result.is_err_and(|e| e.to_string().contains("Postgres")));
+    }
+
+    #[test]
+    fn debug_hides_url() {
+        let debug = format!(
+            "{:?}",
+            config(Driver::Postgres, "postgres://app:s3cret@db/app")
+        );
+        assert!(!debug.contains("s3cret"), "{debug}");
     }
 
     #[tokio::test]
