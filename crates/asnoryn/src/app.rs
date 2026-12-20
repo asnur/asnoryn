@@ -13,9 +13,10 @@ pub(crate) static DATABASE: OnceLock<Database> = OnceLock::new();
 pub(crate) static CACHE: OnceLock<Cache> = OnceLock::new();
 #[cfg(feature = "otel")]
 static TRACER: OnceLock<Tracer> = OnceLock::new();
-/// Set while a boot runs or after it succeeded.
+/// Set while a boot runs, and for good once one published a database or cache.
 static BOOTED: AtomicBool = AtomicBool::new(false);
-/// Set once a boot installed the global logger.
+/// Set when a boot installed the global logger but has not finished, so a retry
+/// keeps that logger instead of failing to install another.
 static LOGGER: AtomicBool = AtomicBool::new(false);
 
 /// Boots the components you enable, so the facades can reach them.
@@ -83,7 +84,12 @@ impl Asnoryn {
 
         let unfinished = UnfinishedBoot;
         self.connect_all().await?;
-        std::mem::forget(unfinished);
+        LOGGER.store(false, Ordering::SeqCst);
+
+        // A logging-only boot may be followed by one that connects the components.
+        if DATABASE.get().is_some() || CACHE.get().is_some() {
+            std::mem::forget(unfinished);
+        }
         Ok(())
     }
 
@@ -162,7 +168,8 @@ impl Asnoryn {
     }
 }
 
-/// Clears `BOOTED` when dropped: the boot failed, or its future was cancelled.
+/// Clears `BOOTED` when dropped: the boot failed, its future was cancelled, or it
+/// only set up logging.
 struct UnfinishedBoot;
 
 impl Drop for UnfinishedBoot {
