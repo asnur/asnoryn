@@ -15,6 +15,7 @@ pub(crate) static CACHE: OnceLock<Cache> = OnceLock::new();
 static TRACER: OnceLock<Tracer> = OnceLock::new();
 /// Set while a boot runs or after it succeeded.
 static BOOTED: AtomicBool = AtomicBool::new(false);
+/// Set once a boot installed the global logger.
 static LOGGER: AtomicBool = AtomicBool::new(false);
 
 /// Boots the components you enable, so the facades can reach them.
@@ -131,23 +132,20 @@ impl Asnoryn {
         if LOGGER.load(Ordering::SeqCst) {
             return Ok(());
         }
-        self.install_logger()?;
-        LOGGER.store(true, Ordering::SeqCst);
-        Ok(())
-    }
 
-    fn install_logger(&self) -> Result<()> {
         #[cfg(feature = "otel")]
         if let Some(tracing) = &self.tracing {
             let logging = self.logging.clone().unwrap_or_default();
             let tracer = asnoryn_logging::init_with_tracing(&logging, tracing)?;
+            LOGGER.store(true, Ordering::SeqCst);
             return TRACER.set(tracer).map_err(|_| already_booted());
         }
 
-        match &self.logging {
-            Some(config) => asnoryn_logging::init(config),
-            None => Ok(()),
+        if let Some(config) = &self.logging {
+            asnoryn_logging::init(config)?;
+            LOGGER.store(true, Ordering::SeqCst);
         }
+        Ok(())
     }
 
     /// Close database connections and send the spans still buffered; call before
