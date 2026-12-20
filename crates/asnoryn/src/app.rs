@@ -73,17 +73,17 @@ impl Asnoryn {
     }
 
     /// Logging starts first, so connection attempts are logged. Succeeds once; after
-    /// a failure nothing is left connected, so it can be called again.
+    /// a failure, or when cancelled (e.g. by a timeout), nothing is left connected,
+    /// so it can be called again.
     pub async fn boot(self) -> Result<()> {
         if BOOTED.swap(true, Ordering::SeqCst) {
             return Err(already_booted());
         }
 
-        let result = self.connect_all().await;
-        if result.is_err() {
-            BOOTED.store(false, Ordering::SeqCst);
-        }
-        result
+        let unfinished = UnfinishedBoot;
+        self.connect_all().await?;
+        std::mem::forget(unfinished);
+        Ok(())
     }
 
     /// Connects everything first and publishes to the facades only when all succeeded.
@@ -161,6 +161,15 @@ impl Asnoryn {
         if let Some(Err(e)) = TRACER.get().map(Tracer::shutdown) {
             tracing::warn!("{e}");
         }
+    }
+}
+
+/// Clears `BOOTED` when dropped: the boot failed, or its future was cancelled.
+struct UnfinishedBoot;
+
+impl Drop for UnfinishedBoot {
+    fn drop(&mut self) {
+        BOOTED.store(false, Ordering::SeqCst);
     }
 }
 
