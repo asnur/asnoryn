@@ -102,7 +102,10 @@ mod tests {
             .set("asnoryn:test", "hello", Some(Duration::from_secs(60)))
             .await
             .unwrap();
-        assert_eq!(cache.get("asnoryn:test").await.unwrap().as_deref(), Some("hello"));
+        assert_eq!(
+            cache.get("asnoryn:test").await.unwrap().as_deref(),
+            Some("hello")
+        );
 
         cache.delete("asnoryn:test").await.unwrap();
         assert_eq!(cache.get("asnoryn:test").await.unwrap(), None);

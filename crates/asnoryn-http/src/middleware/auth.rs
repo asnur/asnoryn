@@ -3,6 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use asnoryn_core::context::{self, Scoped};
 use http::header::CONTENT_TYPE;
 use http::{HeaderName, HeaderValue, Request, Response, StatusCode};
 use pin_project_lite::pin_project;
@@ -10,18 +11,26 @@ use tower_layer::Layer;
 use tower_service::Service;
 use tracing::Span;
 
-use super::{is_valid, span_for};
+use super::{is_valid, request_context, span_for};
 use crate::response::{HttpError, JsonResponse};
 
 pub const USER_ID_HEADER: HeaderName = HeaderName::from_static("x-user-id");
 
-/// The authenticated user's id, stored in request extensions.
+/// The authenticated user's id, stored in request extensions and in the request
+/// [`Context`](asnoryn_core::context::Context).
 ///
-/// In axum: `async fn handler(Extension(user): Extension<UserId>)`.
+/// In axum: `async fn handler(Extension(user): Extension<UserId>)`, or
+/// `UserId::current()` from anywhere the request is being handled.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UserId(String);
 
 impl UserId {
+    /// The user of the request being handled, without passing it down. `None`
+    /// outside a request behind `RequireUserIdLayer`.
+    pub fn current() -> Option<Self> {
+        context::get()
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -115,10 +124,17 @@ where
             &user_id,
             || tracing::info_span!("auth", user_id = %user_id),
         );
-        req.extensions_mut().insert(UserId(user_id));
-        let future = span.in_scope(|| self.inner.call(req));
+        let user_id = UserId(user_id);
+        req.extensions_mut().insert(user_id.clone());
 
-        AuthFuture::Authorized { future, span }
+        let context = request_context();
+        context.insert(user_id);
+        let future = context.enter(|| span.in_scope(|| self.inner.call(req)));
+
+        AuthFuture::Authorized {
+            future: context.scope(future),
+            span,
+        }
     }
 }
 
@@ -127,7 +143,7 @@ pin_project! {
     pub enum AuthFuture<F, B> {
         Authorized {
             #[pin]
-            future: F,
+            future: Scoped<F>,
             span: Span,
         },
         Rejected {

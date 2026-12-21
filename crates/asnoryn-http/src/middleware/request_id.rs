@@ -1,9 +1,9 @@
-use std::cell::RefCell;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use asnoryn_core::context::{self, Scoped};
 use http::{HeaderName, HeaderValue, Request};
 use pin_project_lite::pin_project;
 use tower_layer::Layer;
@@ -11,15 +11,12 @@ use tower_service::Service;
 use tracing::Span;
 use uuid::Uuid;
 
-use super::{is_valid, span_for};
+use super::{is_valid, request_context, span_for};
 
 pub const REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
 
-thread_local! {
-    static CURRENT: RefCell<Option<RequestId>> = const { RefCell::new(None) };
-}
-
-/// The id of the current request, stored in request extensions.
+/// The id of the current request, stored in request extensions and in the
+/// request [`Context`](asnoryn_core::context::Context).
 ///
 /// In axum: `async fn handler(Extension(id): Extension<RequestId>)`, or
 /// `RequestId::current()` from anywhere the request is being handled.
@@ -29,9 +26,9 @@ pub struct RequestId(HeaderValue);
 impl RequestId {
     /// The id of the request being handled, without passing it down: works in
     /// handlers, usecases and repositories, like the log span. `None` outside a
-    /// request or inside `tokio::spawn`.
+    /// request, or inside `tokio::spawn` without `in_current_context`.
     pub fn current() -> Option<Self> {
-        CURRENT.with(|current| current.borrow().clone())
+        context::get()
     }
 
     pub fn as_str(&self) -> &str {
@@ -52,21 +49,6 @@ impl RequestId {
 impl fmt::Display for RequestId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
-    }
-}
-
-/// Makes an id current until dropped, then restores the previous one.
-pub(crate) struct CurrentGuard(Option<RequestId>);
-
-impl CurrentGuard {
-    pub(crate) fn enter(id: &RequestId) -> Self {
-        Self(CURRENT.with(|current| current.replace(Some(id.clone()))))
-    }
-}
-
-impl Drop for CurrentGuard {
-    fn drop(&mut self) {
-        CURRENT.with(|current| *current.borrow_mut() = self.0.take());
     }
 }
 
@@ -151,14 +133,12 @@ where
                 path = req.uri().path(),
             )
         });
-        let inner = {
-            let _current = CurrentGuard::enter(&request_id);
-            span.in_scope(|| self.inner.call(req))
-        };
+        let context = request_context();
+        context.insert(request_id);
+        let inner = context.enter(|| span.in_scope(|| self.inner.call(req)));
 
         ResponseFuture {
-            inner,
-            request_id,
+            inner: context.scope(inner),
             span,
         }
     }
@@ -167,8 +147,7 @@ where
 pin_project! {
     pub struct ResponseFuture<F> {
         #[pin]
-        inner: F,
-        request_id: RequestId,
+        inner: Scoped<F>,
         span: Span,
     }
 }
@@ -179,7 +158,6 @@ impl<F: Future> Future for ResponseFuture<F> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         let _entered = this.span.enter();
-        let _current = CurrentGuard::enter(this.request_id);
         this.inner.poll(cx)
     }
 }

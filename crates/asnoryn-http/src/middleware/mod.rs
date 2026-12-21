@@ -1,19 +1,26 @@
 mod auth;
+mod context;
 mod request_id;
 mod trace;
 
+use asnoryn_core::context::Context;
 use http::HeaderValue;
 use tracing::Span;
 
 pub use self::auth::{
     AuthFuture, RequireUserIdLayer, RequireUserIdService, USER_ID_HEADER, UserId,
 };
-#[cfg(test)]
-pub(crate) use self::request_id::CurrentGuard;
+pub use self::context::{ContextLayer, ContextService, ForwardedHeaders};
 pub use self::request_id::{
     REQUEST_ID_HEADER, RequestId, RequestIdLayer, RequestIdService, ResponseFuture,
 };
 pub use self::trace::{HttpTraceLayer, HttpTraceService, TraceFuture};
+
+/// The request context opened by an outer layer, or a new one when this layer is
+/// the outermost; the layer then keeps it current while the request runs.
+fn request_context() -> Context {
+    Context::current().unwrap_or_default()
+}
 
 /// Longer client-sent values are rejected, so they cannot bloat logs.
 const MAX_LEN: usize = 128;

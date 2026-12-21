@@ -23,6 +23,7 @@ async fn main() -> asnoryn::Result<()> {
 ### Implemented
 
 - [x] **Core:** shared `AsnorynError` / `Result` types
+- [x] **Context:** request-scoped values readable anywhere in the request (`context::insert` / `context::get`), carried into spawned tasks with `in_current_context`, and selected headers forwarded to other services
 - [x] **Config**
   - [x] Bind env vars into any `serde::Deserialize` struct (`Config::load`, `Config::load_prefixed`)
   - [x] Required, optional (`Option<T>`) and defaulted (`#[serde(default)]`) fields
@@ -52,6 +53,7 @@ async fn main() -> asnoryn::Result<()> {
   - [x] Request ID: keeps the client's `x-request-id` or fills it with a UUID v4, and adds it to every log of that request
   - [x] Require user ID: rejects requests without `x-user-id` with `401 Unauthorized`, and adds `user_id` to every log of that request
 - [x] **HTTP response format:** standard JSON envelope, pagination metadata, `HttpError` trait for app errors, `validator` integration
+- [x] **HTTP client:** `HttpClient` for calling other services, carrying `x-request-id` and `traceparent` so both services share one request id and one trace
 - [x] **HTTP requests:** `ValidJson` / `ValidPath` / `ValidQuery` axum extractors that parse and validate in one step, rejecting bad input with `400` in the standard format
 - [x] **Examples** for every component
 - [x] **Macros**
@@ -92,6 +94,7 @@ serde = { version = "1", features = ["derive"] }   # only if you bind your own c
 |---|---|
 | `otel` | Span export over OTLP/HTTP (`TracingConfig`, `Asnoryn::with_tracing`), and `traceparent` / `trace_id` in `HttpTraceLayer` |
 | `validator` | `ErrorField::from_validation` for errors from the `validator` crate, and the [`ValidJson` / `ValidPath` / `ValidQuery`](#http-requests) extractors |
+| `client` | [`HttpClient`](#http-client) for calling other services with the same request id (and, with `otel`, the same trace) |
 
 Requires Rust 1.85 or newer (edition 2024).
 
@@ -451,6 +454,92 @@ Bad input is rejected with `400 Bad Request` in the [standard format](#http-resp
 | Body, path or query cannot be parsed (bad JSON, wrong type, missing field) | `err_bad_request` | the parser's reason | none |
 | A validation rule fails | `err_validation` | the first rule's message | one entry per failed rule |
 
+### Context
+
+The request context shares values for the rest of a request, like Go's `context.Context` but without passing it down. Store a value once, usually in a middleware or a handler, and read it in usecases, repositories or the HTTP client:
+
+```rust
+use asnoryn::context;
+
+#[derive(Clone)]
+struct TenantId(String);
+
+// in a handler
+context::insert(TenantId(tenant));
+
+// anywhere later in the same request, no parameter needed
+let tenant: Option<TenantId> = context::get();
+```
+
+The SDK keeps its own values there too: `RequestId::current()` and `UserId::current()` read the context.
+
+```rust
+use asnoryn::http::middleware::{ContextLayer, RequestIdLayer, RequireUserIdLayer};
+
+let app = Router::new()
+    .route("/orders/{id}", get(show_order))
+    .layer(ContextLayer::new().forward_headers(["x-user-id", "accept-language"]))
+    .layer(RequestIdLayer::new());
+```
+
+- `RequestIdLayer`, `RequireUserIdLayer` and `ContextLayer` all open the context; without any of them, `context::insert` returns `false` and stores nothing.
+- `ContextLayer::forward_headers` captures the listed headers from the incoming request, and `HttpClient` sends them on every call to another service.
+- Values are keyed by type, one value per type: wrap plain values in your own type (`TenantId` rather than `String`). Read values must be `Clone`.
+- The context follows the request across `.await`. A `tokio::spawn`ed task runs elsewhere; carry the context (and the log span) along:
+
+  ```rust
+  use asnoryn::prelude::*;   // ContextExt
+  use tracing::Instrument;
+
+  tokio::spawn(send_email(user).in_current_context().in_current_span());
+  ```
+
+### HTTP client
+
+With the `client` feature, `HttpClient` calls other services. Every call carries the current request's ids, so the other service's logs and spans belong to the same request:
+
+- `x-request-id` from [`RequestId::current()`](#http-middleware), unless you set the header yourself;
+- the headers listed in [`ContextLayer::forward_headers`](#context), e.g. `x-user-id`, so a service behind `RequireUserIdLayer` accepts the call;
+- with `otel`, a `traceparent` header, so the other service's `HttpTraceLayer` continues the same trace.
+
+Other incoming headers are not forwarded, so tokens such as `authorization` never reach a service you did not list.
+
+```rust
+use asnoryn::http::client::{HttpClient, HttpClientConfig};
+
+// Once per target service; clones share one connection pool.
+let users = HttpClient::builder()
+    .base_url("http://user-service:8080")
+    .timeout(Duration::from_secs(5))
+    .build()?;
+// or from env: USER_SERVICE_BASE_URL, USER_SERVICE_TIMEOUT_SECS
+let users = HttpClient::from_config(&Config::load_prefixed::<HttpClientConfig>("USER_SERVICE_")?)?;
+
+let user: User = users
+    .get(format!("/users/{id}"))
+    .bearer_auth(token)
+    .send()
+    .await?
+    .error_for_status()?
+    .json()
+    .await?;
+```
+
+Logs from both services then share `request_id` and `trace_id`, and the call shows up as an `http.client` span between them:
+
+```text
+INFO orders: loading buyer           request_id=abc-123 trace_id=4bf92f35… span=http.request
+INFO users: loading user             request_id=abc-123 trace_id=4bf92f35… span=http.request
+INFO call finished status=200 latency_ms=1 request_id=abc-123 trace_id=4bf92f35… span="http.request > http.client"
+```
+
+- `get` / `post` / `put` / `patch` / `delete` take a full URL, or a path joined to the base URL.
+- `send()` returns `reqwest::Response`. Like `reqwest`, a 4xx/5xx response is `Ok`; call `error_for_status()` to turn it into an error.
+- Each call logs `call finished` with `status` and `latency_ms`, at `ERROR` for 5xx and failed calls. Only the path is logged, never the query string.
+- Settings that have no method of their own go through `map`, on both the builder and a request: `.map(|r| r.basic_auth("user", Some("pass")))`. `reqwest` is re-exported as `asnoryn::http::client::reqwest`.
+- Inside `tokio::spawn` there is no current request unless the task is wrapped with [`.in_current_context()`](#context).
+- Calls use HTTP/1.1.
+
 ### Without facades
 
 Every component also works as a plain value you pass around, which suits dependency injection and tests:
@@ -497,6 +586,7 @@ ENV_FILE=crates/asnoryn/examples/.env.example cargo run -p asnoryn --example fac
 | [`http_response`](crates/asnoryn/examples/http_response.rs) | Standard JSON responses, pagination, app and validation errors |
 | [`http_auth`](crates/asnoryn/examples/http_auth.rs) | Public and protected routes with `RequireUserIdLayer` |
 | [`http_trace`](crates/asnoryn/examples/http_trace.rs) | Request spans exported to Tempo / Jaeger; needs `--features otel` |
+| [`http_client`](crates/asnoryn/examples/http_client.rs) | One service calling another with the same request id and trace; needs `--features client` (and `otel` for the trace) |
 
 The example env file uses the `noop` drivers, so every example runs without any server. Switch the drivers in that file to try a real backend.
 

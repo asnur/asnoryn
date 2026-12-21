@@ -22,6 +22,9 @@ pub mod facades;
 
 pub use asnoryn_cache as cache;
 pub use asnoryn_config as config;
+/// Request-scoped values, readable anywhere the request is handled:
+/// `context::insert(TenantId(..))`, then `context::get::<TenantId>()`.
+pub use asnoryn_core::context;
 pub use asnoryn_core::error::{AsnorynError, Result};
 pub use asnoryn_database as database;
 pub use asnoryn_http as http;
@@ -33,6 +36,7 @@ pub use asnoryn_macros::{forget, remember};
 pub use crate::app::Asnoryn;
 
 pub mod prelude {
+    pub use crate::context::{Context, ContextExt};
     pub use crate::facades::{Cache, Config, DB, Log};
     pub use crate::{Asnoryn, AsnorynError, Result, forget, remember};
 }
