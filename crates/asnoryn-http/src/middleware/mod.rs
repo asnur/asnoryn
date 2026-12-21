@@ -10,7 +10,7 @@ use tracing::Span;
 pub use self::auth::{
     AuthFuture, RequireUserIdLayer, RequireUserIdService, USER_ID_HEADER, UserId,
 };
-pub use self::context::{ContextLayer, ContextService, ForwardedHeaders};
+pub use self::context::{ContextLayer, ContextService};
 pub use self::request_id::{
     REQUEST_ID_HEADER, RequestId, RequestIdLayer, RequestIdService, ResponseFuture,
 };

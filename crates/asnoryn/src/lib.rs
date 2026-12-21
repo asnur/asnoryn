@@ -26,6 +26,9 @@ pub use asnoryn_config as config;
 /// `context::insert(TenantId(..))`, then `context::get::<TenantId>()`.
 pub use asnoryn_core::context;
 pub use asnoryn_core::error::{AsnorynError, Result};
+/// Values every request carries in fixed headers (`x-request-id`, `accept-language`,
+/// `x-user-id`, `x-platform`, `x-app-version`): `Mandatory::current()`.
+pub use asnoryn_core::mandatory::Mandatory;
 pub use asnoryn_database as database;
 pub use asnoryn_http as http;
 pub use asnoryn_logging as logging;
@@ -38,5 +41,5 @@ pub use crate::app::Asnoryn;
 pub mod prelude {
     pub use crate::context::{Context, ContextExt};
     pub use crate::facades::{Cache, Config, DB, Log};
-    pub use crate::{Asnoryn, AsnorynError, Result, forget, remember};
+    pub use crate::{Asnoryn, AsnorynError, Mandatory, Result, forget, remember};
 }

@@ -4,6 +4,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use asnoryn_core::context::{self, Scoped};
+use asnoryn_core::mandatory::Mandatory;
 use http::{HeaderName, HeaderValue, Request};
 use pin_project_lite::pin_project;
 use tower_layer::Layer;
@@ -134,6 +135,12 @@ where
             )
         });
         let context = request_context();
+        // With ContextLayer outside this layer, Mandatory holds the client's raw
+        // header (or none); keep it in sync with the id actually used.
+        if let Some(mut mandatory) = context.get::<Mandatory>() {
+            mandatory.request_id = Some(request_id.as_str().to_owned());
+            context.insert(mandatory);
+        }
         context.insert(request_id);
         let inner = context.enter(|| span.in_scope(|| self.inner.call(req)));
 

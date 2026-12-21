@@ -1,16 +1,18 @@
 //! Call another service with `HttpClient`: the call carries the same `x-request-id`,
-//! the headers listed in `ContextLayer::forward_headers`, and with the `otel` feature
-//! the same trace, so both services' logs and spans belong to one request.
+//! the `Mandatory` headers (`accept-language`, `x-user-id`, `x-platform`,
+//! `x-app-version`), and with the `otel` feature the same trace, so both services'
+//! logs and spans belong to one request.
 //!
 //! Two services run in this one program: `orders` (port 3100) calls `users` (port
 //! 3101), which requires `x-user-id`.
 //!
 //! LOG_FORMAT=compact cargo run -p asnoryn --example http_client --features client
-//! curl localhost:3100/orders/7 -H "x-request-id: abc-123" -H "x-user-id: 42"
+//! curl localhost:3100/orders/7 -H "x-request-id: abc-123" -H "x-user-id: 42" -H "x-platform: web"
 //!
 //! With tracing (`trace_id` in logs, spans exported when TRACING_ENABLED=true):
 //! LOG_FORMAT=compact cargo run -p asnoryn --example http_client --features client,otel
 
+use asnoryn::Mandatory;
 use asnoryn::config::Config;
 use asnoryn::context;
 use asnoryn::http::client::HttpClient;
@@ -35,8 +37,13 @@ struct User {
 
 async fn show_user(Path(id): Path<u64>) -> JsonResponse<User> {
     let caller = UserId::current().map(|user| user.to_string());
-    logging::info!(id, caller, "users: loading user");
-    JsonResponse::ok(User { id, name: format!("user-{id}") })
+    // Sent by the orders service without any code there: it is a Mandatory header.
+    let platform = Mandatory::current().and_then(|m| m.platform);
+    logging::info!(id, caller, platform, "users: loading user");
+    JsonResponse::ok(User {
+        id,
+        name: format!("user-{id}"),
+    })
 }
 
 // ---- orders service ----
@@ -60,9 +67,14 @@ async fn show_order(State(users): State<HttpClient>, Path(id): Path<u64>) -> Jso
 /// A usecase: reads the shared value without taking it as a parameter.
 async fn load_order(users: &HttpClient, id: u64) -> Order {
     let channel = context::get::<Channel>().map_or("unknown", |c| c.0);
-    logging::info!(order_id = id, channel, "orders: loading buyer from the users service");
+    logging::info!(
+        order_id = id,
+        channel,
+        "orders: loading buyer from the users service"
+    );
 
-    // x-request-id and x-user-id (and traceparent with `otel`) are added automatically.
+    // x-request-id, the Mandatory headers (and traceparent with `otel`) are added
+    // automatically.
     let body: Value = match users.get(format!("/users/{}", id * 10)).send().await {
         Ok(response) => response.json().await.unwrap_or_default(),
         Err(e) => {
@@ -71,12 +83,16 @@ async fn load_order(users: &HttpClient, id: u64) -> Order {
         }
     };
 
-    Order { id, channel, buyer: body["data"].clone() }
+    Order {
+        id,
+        channel,
+        buyer: body["data"].clone(),
+    }
 }
 
 fn layers(router: Router) -> Router {
     router
-        .layer(ContextLayer::new().forward_headers(["x-user-id"]))
+        .layer(ContextLayer::new())
         .layer(RequestIdLayer::new())
         .layer(HttpTraceLayer::new())
 }

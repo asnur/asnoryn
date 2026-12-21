@@ -2,8 +2,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use asnoryn_core::context::{self, Context as RequestContext, Scoped};
-use http::{HeaderMap, HeaderName, Request};
+use asnoryn_core::context::{Context as RequestContext, Scoped};
+use asnoryn_core::mandatory::Mandatory;
+use http::{HeaderMap, Request};
 use tower_layer::Layer;
 use tower_service::Service;
 
@@ -11,21 +12,6 @@ use super::request_context;
 
 /// Builds one typed value from the request headers and stores it in the context.
 type Extractor = Arc<dyn Fn(&HeaderMap, &RequestContext) + Send + Sync>;
-
-/// Headers captured from the incoming request by
-/// [`ContextLayer::forward_headers`]; `HttpClient` sends them on every call.
-#[derive(Debug, Clone, Default)]
-pub struct ForwardedHeaders(HeaderMap);
-
-impl ForwardedHeaders {
-    pub fn current() -> Option<Self> {
-        context::get()
-    }
-
-    pub fn headers(&self) -> &HeaderMap {
-        &self.0
-    }
-}
 
 /// Opens the request [`Context`](asnoryn_core::context::Context), so handlers,
 /// usecases and repositories can share values for the rest of the request:
@@ -35,26 +21,25 @@ impl ForwardedHeaders {
 /// let tenant = asnoryn::context::get::<TenantId>();     // anywhere later on
 /// ```
 ///
-/// It also fills the context from the incoming headers, in one place:
+/// On every request it also stores [`Mandatory`], read from the fixed headers in
+/// [`Mandatory::HEADERS`] (`x-request-id`, `accept-language`, `x-user-id`,
+/// `x-platform`, `x-app-version`). `HttpClient` sends those same headers on every
+/// call to another service, and no other incoming header.
 ///
 /// ```ignore
-/// ContextLayer::new()
-///     .forward_headers(["x-user-id", "accept-language"]) // sent on by `HttpClient`
-///     .extract(Locale::from_headers)                     // read with context::get::<Locale>()
+/// let app = Router::new()
+///     .route("/orders/{id}", get(show_order))
+///     .layer(ContextLayer::new())       // Mandatory::current() anywhere in the request
+///     .layer(RequestIdLayer::new());
 /// ```
-///
-/// `RequestIdLayer` and `RequireUserIdLayer` open the context too, so this layer
-/// is only needed without them, to forward headers, or to extract values.
 #[derive(Clone, Default)]
 pub struct ContextLayer {
-    forward: Arc<[HeaderName]>,
     extract: Vec<Extractor>,
 }
 
 impl fmt::Debug for ContextLayer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ContextLayer")
-            .field("forward", &self.forward)
             .field("extract", &self.extract.len())
             .finish()
     }
@@ -65,34 +50,12 @@ impl ContextLayer {
         Self::default()
     }
 
-    /// Captures these headers from the incoming request; `HttpClient` then sends
-    /// them on every call to another service, like `x-request-id`:
-    /// `.forward_headers(["x-user-id", "accept-language"])`.
+    /// For values of your own besides [`Mandatory`]: stores `f(headers)` in the
+    /// request context before the handler runs, so handlers, usecases and
+    /// repositories read it with `context::get::<T>()`: `.extract(Tenant::from_headers)`.
     ///
-    /// Panics on a name that is not a valid header name.
-    pub fn forward_headers<I>(mut self, names: I) -> Self
-    where
-        I: IntoIterator,
-        I::Item: AsRef<str>,
-    {
-        self.forward = names
-            .into_iter()
-            .map(|name| {
-                let name = name.as_ref();
-                HeaderName::from_bytes(name.as_bytes())
-                    .unwrap_or_else(|_| panic!("invalid header name: {name:?}"))
-            })
-            .collect();
-        self
-    }
-
-    /// Stores `f(headers)` in the request context before the handler runs, so
-    /// handlers, usecases and repositories read it with `context::get::<T>()`
-    /// instead of parsing headers again: `.extract(Locale::from_headers)`.
-    ///
-    /// Call it once per type; for the same type, the last extractor wins.
-    /// Independent of [`forward_headers`](Self::forward_headers): a header can be
-    /// extracted without being sent on to other services, and the other way round.
+    /// Call it once per type; for the same type, the last extractor wins. Extracted
+    /// headers are not sent on to other services.
     pub fn extract<T, F>(mut self, f: F) -> Self
     where
         T: Send + Sync + 'static,
@@ -110,7 +73,6 @@ impl<S> Layer<S> for ContextLayer {
     fn layer(&self, inner: S) -> Self::Service {
         ContextService {
             inner,
-            forward: self.forward.clone(),
             extract: self.extract.iter().cloned().collect(),
         }
     }
@@ -119,7 +81,6 @@ impl<S> Layer<S> for ContextLayer {
 #[derive(Clone)]
 pub struct ContextService<S> {
     inner: S,
-    forward: Arc<[HeaderName]>,
     extract: Arc<[Extractor]>,
 }
 
@@ -127,7 +88,6 @@ impl<S: fmt::Debug> fmt::Debug for ContextService<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ContextService")
             .field("inner", &self.inner)
-            .field("forward", &self.forward)
             .field("extract", &self.extract.len())
             .finish()
     }
@@ -148,16 +108,10 @@ where
     fn call(&mut self, req: Request<ReqBody>) -> Self::Future {
         let context = request_context();
 
-        if !self.forward.is_empty() {
-            let mut headers = HeaderMap::new();
-            for name in self.forward.iter() {
-                for value in req.headers().get_all(name) {
-                    headers.append(name.clone(), value.clone());
-                }
-            }
-            context.insert(ForwardedHeaders(headers));
-        }
-
+        context.insert(Mandatory::from_lookup(|name| {
+            let value = req.headers().get(name)?.to_str().ok()?;
+            Some(value.to_owned())
+        }));
         for extractor in self.extract.iter() {
             extractor(req.headers(), &context);
         }
@@ -171,6 +125,7 @@ where
 mod tests {
     use std::convert::Infallible;
 
+    use asnoryn_core::context;
     use http::Response;
     use tower::{ServiceBuilder, ServiceExt, service_fn};
 
@@ -224,25 +179,70 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn captures_only_the_listed_headers() {
+    async fn stores_mandatory_from_the_fixed_headers_only() {
         let handler = service_fn(|_req: Request<()>| async {
-            Ok::<_, Infallible>(Response::new(ForwardedHeaders::current()))
+            Ok::<_, Infallible>(Response::new(Mandatory::current()))
         });
         let service = ServiceBuilder::new()
-            .layer(ContextLayer::new().forward_headers(["X-User-Id", "accept-language"]))
+            .layer(ContextLayer::new())
             .service(handler);
 
         let request = Request::builder()
-            .header("x-user-id", "42")
+            .header("x-request-id", "abc-123")
             .header("accept-language", "id")
+            .header("x-user-id", "42")
+            .header("x-platform", "android")
+            .header("x-app-version", "1.4.2")
             .header("authorization", "Bearer secret")
             .body(())
             .unwrap();
-        let forwarded = service.oneshot(request).await.unwrap().into_body().unwrap();
+        let mandatory = service.oneshot(request).await.unwrap().into_body().unwrap();
 
-        assert_eq!(forwarded.headers()["x-user-id"], "42");
-        assert_eq!(forwarded.headers()["accept-language"], "id");
-        assert!(!forwarded.headers().contains_key("authorization"));
+        assert_eq!(
+            mandatory,
+            Mandatory {
+                request_id: Some("abc-123".into()),
+                accept_language: Some("id".into()),
+                user_id: Some("42".into()),
+                platform: Some("android".into()),
+                app_version: Some("1.4.2".into()),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn generated_request_id_reaches_mandatory_in_either_layer_order() {
+        let handler = service_fn(|_req: Request<()>| async {
+            let mandatory = Mandatory::current().and_then(|m| m.request_id);
+            let generated = RequestId::current().map(|id| id.to_string());
+            Ok::<_, Infallible>(Response::new((mandatory, generated)))
+        });
+        // No x-request-id from the client: RequestIdLayer generates one.
+        let request = || Request::builder().body(()).unwrap();
+
+        let request_id_outside = ServiceBuilder::new()
+            .layer(RequestIdLayer::new())
+            .layer(ContextLayer::new())
+            .service(handler);
+        let (mandatory, generated) = request_id_outside
+            .oneshot(request())
+            .await
+            .unwrap()
+            .into_body();
+        assert!(generated.is_some());
+        assert_eq!(mandatory, generated, "RequestIdLayer outside");
+
+        let context_outside = ServiceBuilder::new()
+            .layer(ContextLayer::new())
+            .layer(RequestIdLayer::new())
+            .service(handler);
+        let (mandatory, generated) = context_outside
+            .oneshot(request())
+            .await
+            .unwrap()
+            .into_body();
+        assert!(generated.is_some());
+        assert_eq!(mandatory, generated, "ContextLayer outside");
     }
 
     #[derive(Debug, Clone, PartialEq)]
@@ -279,33 +279,6 @@ mod tests {
         assert_eq!(locale, Some(Locale("id".into())));
         // One context shared with RequestIdLayer, which runs inside this layer.
         assert_eq!(request_id.unwrap().as_str(), "abc-123");
-    }
-
-    #[tokio::test]
-    async fn extract_works_alone_and_without_forwarding() {
-        let handler = service_fn(|_req: Request<()>| async {
-            Ok::<_, Infallible>(Response::new((
-                context::get::<Locale>(),
-                ForwardedHeaders::current(),
-            )))
-        });
-        // The only layer: it opens the context itself.
-        let service = ServiceBuilder::new()
-            .layer(ContextLayer::new().extract(Locale::from_headers))
-            .service(handler);
-
-        let (locale, forwarded) = service
-            .oneshot(Request::builder().body(()).unwrap())
-            .await
-            .unwrap()
-            .into_body();
-
-        assert_eq!(
-            locale,
-            Some(Locale("en".into())),
-            "built even without the header"
-        );
-        assert!(forwarded.is_none(), "nothing forwarded unless listed");
     }
 
     #[tokio::test]

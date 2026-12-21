@@ -23,7 +23,7 @@ async fn main() -> asnoryn::Result<()> {
 ### Implemented
 
 - [x] **Core:** shared `AsnorynError` / `Result` types
-- [x] **Context:** request-scoped values readable anywhere in the request (`context::insert` / `context::get`), carried into spawned tasks with `in_current_context`, typed values built from request headers (`ContextLayer::extract`), and selected headers forwarded to other services
+- [x] **Context:** request-scoped values readable anywhere in the request (`context::insert` / `context::get`), carried into spawned tasks with `in_current_context`, the fixed `Mandatory` headers read on every request and forwarded on every call, and typed values of your own built from request headers (`ContextLayer::extract`)
 - [x] **Config**
   - [x] Bind env vars into any `serde::Deserialize` struct (`Config::load`, `Config::load_prefixed`)
   - [x] Required, optional (`Option<T>`) and defaulted (`#[serde(default)]`) fields
@@ -85,7 +85,7 @@ Each crate can be used on its own. Most apps only need `asnoryn`.
 
 ```toml
 [dependencies]
-asnoryn = { version = "0.2", features = ["otel"] } # features are optional, see below
+asnoryn = { version = "0.3", features = ["otel"] } # features are optional, see below
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde = { version = "1", features = ["derive"] }   # only if you bind your own config structs
 ```
@@ -473,31 +473,34 @@ let tenant: Option<TenantId> = context::get();
 
 The SDK keeps its own values there too: `RequestId::current()` and `UserId::current()` read the context.
 
-Values that come from request headers are best filled by `ContextLayer`, in one place, instead of a middleware of your own:
+#### Mandatory
+
+Every request carries a fixed set of headers, like `archetypeMandatory` in Go services. `ContextLayer` reads them into a `Mandatory` on each request, and `HttpClient` sends them on every call to another service, so the whole chain of services sees the same values:
+
+| Header | Field |
+|---|---|
+| `x-request-id` | `request_id` (the generated id when the client sent none) |
+| `accept-language` | `accept_language` |
+| `x-user-id` | `user_id` |
+| `x-platform` | `platform` |
+| `x-app-version` | `app_version` |
 
 ```rust
+use asnoryn::Mandatory;
 use asnoryn::http::middleware::{ContextLayer, RequestIdLayer};
-
-#[derive(Clone)]
-struct Locale(String);
-
-impl Locale {
-    fn from_headers(headers: &HeaderMap) -> Self { /* read accept-language */ }
-}
 
 let app = Router::new()
     .route("/orders/{id}", get(show_order))
-    .layer(
-        ContextLayer::new()
-            .forward_headers(["x-user-id", "accept-language"]) // sent on by HttpClient
-            .extract(Locale::from_headers),                    // context::get::<Locale>()
-    )
+    .layer(ContextLayer::new())
     .layer(RequestIdLayer::new());
+
+// anywhere in the request: handler, usecase, repository
+let language = Mandatory::current().and_then(|m| m.accept_language);
 ```
 
-- `RequestIdLayer`, `RequireUserIdLayer` and `ContextLayer` all open the context; without any of them, `context::insert` returns `false` and stores nothing.
-- `ContextLayer::forward_headers` captures the listed headers from the incoming request, and `HttpClient` sends them on every call to another service.
-- `ContextLayer::extract` stores the value its function builds from the request headers, before the handler runs. Call it once per type. It is independent of `forward_headers`: a header can be read by your code without being sent on, and the other way round.
+The list is fixed: no other incoming header is read into `Mandatory` or forwarded. For values of your own, `ContextLayer::extract` stores what its function builds from the request headers (`.extract(Tenant::from_headers)`, read with `context::get::<Tenant>()`); those headers are not forwarded.
+
+- `RequestIdLayer`, `RequireUserIdLayer` and `ContextLayer` all open the context; without any of them, `context::insert` returns `false` and stores nothing. Only `ContextLayer` fills `Mandatory`.
 - Values are keyed by type, one value per type: wrap plain values in your own type (`TenantId` rather than `String`). Read values must be `Clone`.
 - The context follows the request across `.await`. A `tokio::spawn`ed task runs elsewhere; carry the context (and the log span) along:
 
@@ -513,10 +516,36 @@ let app = Router::new()
 With the `client` feature, `HttpClient` calls other services. Every call carries the current request's ids, so the other service's logs and spans belong to the same request:
 
 - `x-request-id` from [`RequestId::current()`](#http-middleware), unless you set the header yourself;
-- the headers listed in [`ContextLayer::forward_headers`](#context), e.g. `x-user-id`, so a service behind `RequireUserIdLayer` accepts the call;
+- the [`Mandatory`](#mandatory) headers (`accept-language`, `x-user-id`, `x-platform`, `x-app-version`), with `ContextLayer`; `x-user-id` lets a service behind `RequireUserIdLayer` accept the call;
 - with `otel`, a `traceparent` header, so the other service's `HttpTraceLayer` continues the same trace.
 
-Other incoming headers are not forwarded, so tokens such as `authorization` never reach a service you did not list.
+No other incoming header is forwarded, so tokens such as `authorization` never reach another service. A header you set on the request yourself always wins.
+
+For a third-party API, which should not see internal values such as `x-user-id`, turn forwarding off: then none of the headers above are added. Do it for the whole client, or for one call; the `http.client` span and `call finished` log stay either way:
+
+```rust
+// every call of this client (or from env: PAYMENT_FORWARD_HEADERS=false)
+let payments = HttpClient::builder()
+    .base_url("https://api.payment.example")
+    .forward_headers(false)
+    .build()?;
+
+// one call only; `.forward_headers(true)` does the opposite on a silent client
+let rates = users.get("https://api.rates.example/today").forward_headers(false).send().await?;
+```
+
+To give each endpoint its own options, keep one shared client (one connection pool) and derive a client from it in the endpoint, like `WebClientFactory.Create(option)` in Go. Deriving only clones the client, so it is fine on every call:
+
+```rust
+let shared = HttpClient::new(); // e.g. in your resources, built once
+
+// inside an endpoint
+let client = shared
+    .with_base_url(&config.base_url)
+    .with_timeout(Duration::from_secs(2))
+    .with_forward_headers(false);
+let rates: Rates = client.get("/today").send().await?.json().await?;
+```
 
 ```rust
 use asnoryn::http::client::{HttpClient, HttpClientConfig};
@@ -526,7 +555,7 @@ let users = HttpClient::builder()
     .base_url("http://user-service:8080")
     .timeout(Duration::from_secs(5))
     .build()?;
-// or from env: USER_SERVICE_BASE_URL, USER_SERVICE_TIMEOUT_SECS
+// or from env: USER_SERVICE_BASE_URL, USER_SERVICE_TIMEOUT_SECS, USER_SERVICE_FORWARD_HEADERS
 let users = HttpClient::from_config(&Config::load_prefixed::<HttpClientConfig>("USER_SERVICE_")?)?;
 
 let user: User = users
