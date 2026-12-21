@@ -40,7 +40,7 @@ checksum = "03918c3dbd7701a85c6b9887732e2921175f26c350b4563841d0958c21d57e6d"
 
 [[package]]
 name = "asnoryn"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "asnoryn-cache",
  "asnoryn-config",
@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "asnoryn-cache"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "asnoryn-core",
  "async-memcached",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "asnoryn-config"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "asnoryn-core",
  "dotenvy",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "asnoryn-core"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "pin-project-lite",
  "thiserror",
@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "asnoryn-database"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "asnoryn-core",
  "async-trait",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "asnoryn-http"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "asnoryn-core",
  "axum",
@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "asnoryn-logging"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "asnoryn-core",
  "opentelemetry",
@@ -147,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "asnoryn-macros"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "proc-macro2",
  "quote",
