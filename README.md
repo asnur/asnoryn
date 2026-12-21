@@ -58,11 +58,16 @@ async fn main() -> asnoryn::Result<()> {
 - [x] **Examples** for every component
 - [x] **Macros**
   - [x] `#[remember]` / `#[forget]`: cache a function's result, or clear cache keys after it succeeds
+- [x] **Queue** (`QueueDriver` trait)
+  - [x] RabbitMQ driver: publisher confirms, retry with a delay through a retry queue and DLX, DLQ with the error after the last attempt
+  - [x] Noop driver
+  - [x] The publishing request's Mandatory values (`x-request-id`, `x-user-id`, ...) restored in the consumer, and with `otel` its trace continued, so Tempo shows HTTP request, publish and process in one trace
+- [x] **Scheduler:** cron jobs (5 or 6 fields) in a configurable timezone, schedules overridable or disabled per job from env, timeouts, no overlapping runs, graceful shutdown, each run with its own request id and trace
 
 ### Planned
 
-- [ ] **Queue:** background jobs
-- [ ] **Scheduler:** recurring tasks
+- [ ] **More queue drivers**
+- [ ] **Scheduler:** a lock so only one replica runs each job
 - [ ] **More HTTP middleware**
 - [ ] **More macros**
 
@@ -77,6 +82,8 @@ async fn main() -> asnoryn::Result<()> {
 | [`asnoryn-database`](crates/asnoryn-database) | PostgreSQL / MySQL / noop connections |
 | [`asnoryn-cache`](crates/asnoryn-cache) | Redis / Memcached / noop cache stores |
 | [`asnoryn-http`](crates/asnoryn-http) | HTTP middleware as tower layers (tracing, request id, auth), standard JSON response format |
+| [`asnoryn-scheduler`](crates/asnoryn-scheduler) | Cron jobs, configurable from env |
+| [`asnoryn-queue`](crates/asnoryn-queue) | RabbitMQ / noop queues with retry, DLX/DLQ, request and trace propagation |
 | [`asnoryn-macros`](macros) | `#[remember]` and `#[forget]` caching attributes, used through `asnoryn` |
 
 Each crate can be used on its own. Most apps only need `asnoryn`.
@@ -95,6 +102,8 @@ serde = { version = "1", features = ["derive"] }   # only if you bind your own c
 | `otel` | Span export over OTLP/HTTP (`TracingConfig`, `Asnoryn::with_tracing`), and `traceparent` / `trace_id` in `HttpTraceLayer` |
 | `validator` | `ErrorField::from_validation` for errors from the `validator` crate, and the [`ValidJson` / `ValidPath` / `ValidQuery`](#http-requests) extractors |
 | `client` | [`HttpClient`](#http-client) for calling other services with the same request id (and, with `otel`, the same trace) |
+| `queue` | [`asnoryn::queue`](#queue): RabbitMQ and noop drivers |
+| `scheduler` | [`asnoryn::scheduler`](#scheduler): cron jobs |
 
 Requires Rust 1.85 or newer (edition 2024).
 
@@ -125,6 +134,11 @@ Variables already set in the environment always win over the file.
 | `DB_ACQUIRE_TIMEOUT_SECS` | seconds | `30` |
 | `CACHE_DRIVER` | `redis`, `memcached`, `noop` | required |
 | `CACHE_URL` | `redis://host:6379` or `tcp://host:11211` | required unless `noop` |
+| `QUEUE_DRIVER` | `rabbitmq`, `noop` | required with the `queue` feature |
+| `QUEUE_URL` | e.g. `amqp://guest:guest@host:5672/%2f` | required unless `noop` |
+| `SCHEDULER_TIMEZONE` | IANA name, e.g. `Asia/Jakarta` | `UTC` |
+| `SCHEDULER_ENABLED` | `true`, `false` | `true` |
+| `SCHEDULER_JOB_<NAME>` | a cron expression replacing the job's schedule, or `off` | the schedule in code |
 
 See [`crates/asnoryn/examples/.env.example`](crates/asnoryn/examples/.env.example) for a complete file.
 
@@ -583,6 +597,110 @@ INFO call finished status=200 latency_ms=1 request_id=abc-123 trace_id=4bf92f35�
 - Inside `tokio::spawn` there is no current request unless the task is wrapped with [`.in_current_context()`](#context).
 - Calls use HTTP/1.1.
 
+### Queue
+
+With the `queue` feature, `asnoryn::queue` publishes and consumes messages of any `serde` type, as JSON. The driver comes from `QUEUE_DRIVER`: `rabbitmq`, or `noop` to run without a broker (publishing drops messages, consuming waits forever).
+
+```rust
+use asnoryn::queue::{self, ConsumeOptions, Message, QueueConfig};
+
+let queue = queue::connect(&Config::load_prefixed::<QueueConfig>("QUEUE_")?).await?;
+
+// in a request handler
+queue.publish("orders.created", &OrderCreated { id: 7 }).await?;
+
+// in the worker; returns only when the connection closes, so run it in its own task
+let options = ConsumeOptions::new()
+    .max_attempts(5)                      // default 3
+    .retry_delay(Duration::from_secs(30)) // default 10 s
+    .prefetch(20);                        // messages handled at once, default 10
+queue
+    .consume("orders.created", options, |message: Message<OrderCreated>| async move {
+        send_receipt(message.payload).await // Result<(), E>; Err = retry
+    })
+    .await?;
+```
+
+#### Request id and trace
+
+Each message carries the publishing request's [Mandatory](#context) values (`x-request-id`, `x-user-id`, `accept-language`, `x-platform`, `x-app-version`). The consumer restores them in the request context, so inside the handler:
+
+- `Mandatory::current()` returns them;
+- logs carry `request_id`, through the `queue.process` span; a message published outside a request gets a new id;
+- `HttpClient` calls forward them, and messages published from the handler carry them on.
+
+With the `otel` feature, the message also carries `traceparent`. The consumer's `"{queue} process"` span continues the trace, so Tempo shows the HTTP request, the `"{queue} publish"` span and every processing attempt in one trace.
+
+#### Retry, DLX and DLQ
+
+For a queue named `orders.created`, the RabbitMQ driver declares:
+
+| Name | Kind | Role |
+|---|---|---|
+| `orders.created` | queue | What consumers read. Messages it rejects dead-letter to the DLX. |
+| `orders.created.retry` | queue | No consumer. A failed message waits there for the retry delay, then dead-letters back to `orders.created`. |
+| `orders.created.dlx` | direct exchange | Dead letter exchange, routing to the DLQ. |
+| `orders.created.dlq` | queue | Messages that failed every attempt, kept for inspection or replay. |
+
+```
+publish ─▶ orders.created ─ Ok ─────────────────────▶ ack
+                │  Err, attempt < max_attempts
+                ├─▶ orders.created.retry ─(retry_delay)─▶ orders.created
+                │  Err on the last attempt, or a payload that is not valid JSON for T
+                └─▶ orders.created.dlx ─▶ orders.created.dlq
+```
+
+- Each message is processed at least once: the original is acked only after the broker confirmed the retry or DLQ copy. If that copy fails, the message is requeued instead of lost, so handlers should be idempotent.
+- `Message::attempt` is 1 on the first delivery; the `x-attempt` header carries it across retries.
+- A DLQ message keeps the original body and headers (including `x-request-id` and `traceparent`), plus `x-error` (the handler's error), `x-attempt` and `x-original-queue`.
+- A panicking handler counts as a failed attempt.
+- The topology's arguments do not depend on consumer settings, so publishers and consumers with different retry delays can both declare it. `queue.declare("orders.created")` creates it at startup; `publish` and `consume` call it too.
+- The connection reconnects on its own after a network failure.
+
+Implement `QueueDriver` to add another broker; `publish` and `consume` then work on it unchanged.
+
+### Scheduler
+
+With the `scheduler` feature, `asnoryn::scheduler` runs cron jobs:
+
+```rust
+use asnoryn::scheduler::{Job, Scheduler, SchedulerConfig};
+
+let mut scheduler = Scheduler::new(&Config::load_prefixed::<SchedulerConfig>("SCHEDULER_")?)?;
+scheduler
+    .add(Job::new("cleanup-sessions", "*/5 * * * *", cleanup_sessions))?
+    .add(Job::new("daily-report", "0 7 * * *", send_daily_report).timeout(Duration::from_secs(300)))?
+    .add(Job::new("heartbeat", "*/10 * * * * *", heartbeat))?; // 6 fields: seconds first
+
+scheduler.run_until(async { let _ = tokio::signal::ctrl_c().await; }).await;
+```
+
+A job's handler is any `Fn() -> impl Future<Output = Result<(), E>>`, usually an `async fn`.
+
+#### Configuring from env
+
+Schedules in code are defaults; env changes them without a code change:
+
+| Variable | Effect |
+|---|---|
+| `SCHEDULER_TIMEZONE=Asia/Jakarta` | Schedules are evaluated in this timezone (default `UTC`). |
+| `SCHEDULER_ENABLED=false` | No job runs, e.g. on every replica but the one meant to run them. |
+| `SCHEDULER_JOB_DAILY_REPORT="0 9 * * *"` | Replaces the schedule of the `daily-report` job. The name is upper-cased, and characters other than letters and digits become `_`. |
+| `SCHEDULER_JOB_DAILY_REPORT=off` | Disables that job (`off`, `disabled` or `false`). |
+
+An invalid schedule or timezone fails `add` / `Scheduler::new` at startup, not at the first run.
+
+#### Runs
+
+- Each run gets a new request id: it is in every log of the run as `request_id`, in `Mandatory::current()`, and so in `HttpClient` calls and queue messages made by the job.
+- With the `otel` feature, each run is a root `"{job} run"` span: its own trace in Tempo, with `trace_id` in its logs.
+- Each run logs `job finished` with `latency_ms`, or `job failed: <error>` at `ERROR`. A failed, timed-out or panicking run does not stop the job's schedule.
+- A run still going when the next one is due makes that next run skip, with a warning. Use `Job::allow_overlap()` to run them side by side.
+- `Job::timeout(duration)` cancels a run that takes longer and counts it as failed.
+- `run_until(shutdown)` stops starting runs when `shutdown` completes, then waits for the running ones. `run()` runs until the process ends.
+- Missed runs (while the process was down) are not caught up.
+- Every replica of a service runs every job. Until a distributed lock exists, set `SCHEDULER_ENABLED=false` on all replicas but one, or run the scheduler in its own single-replica deployment.
+
 ### Without facades
 
 Every component also works as a plain value you pass around, which suits dependency injection and tests:
@@ -629,6 +747,8 @@ ENV_FILE=crates/asnoryn/examples/.env.example cargo run -p asnoryn --example fac
 | [`http_response`](crates/asnoryn/examples/http_response.rs) | Standard JSON responses, pagination, app and validation errors |
 | [`http_auth`](crates/asnoryn/examples/http_auth.rs) | Public and protected routes with `RequireUserIdLayer` |
 | [`http_trace`](crates/asnoryn/examples/http_trace.rs) | Request spans exported to Tempo / Jaeger; needs `--features otel` |
+| [`scheduler`](crates/asnoryn/examples/scheduler.rs) | Cron jobs with failures, timeouts, skipped overlaps and env overrides; needs `--features scheduler` |
+| [`queue`](crates/asnoryn/examples/queue.rs) | Publishing from a request and consuming with retry and DLQ; needs `--features queue` and RabbitMQ |
 | [`http_client`](crates/asnoryn/examples/http_client.rs) | One service calling another with the same request id and trace; needs `--features client` (and `otel` for the trace) |
 
 The example env file uses the `noop` drivers, so every example runs without any server. Switch the drivers in that file to try a real backend.

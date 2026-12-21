@@ -17,6 +17,8 @@ asnoryn-database.workspace = true
 asnoryn-http.workspace = true
 asnoryn-logging.workspace = true
 asnoryn-macros.workspace = true
+asnoryn-queue = { workspace = true, optional = true }
+asnoryn-scheduler = { workspace = true, optional = true }
 serde = { version = "1.0.230", features = ["derive"] }
 tracing = "0.1.44"
 
@@ -32,12 +34,18 @@ validator = { version = "0.21.0", features = ["derive"] }
 [features]
 # Export spans to Tempo / Jaeger / an OpenTelemetry collector over OTLP/HTTP, and
 # continue the caller's trace in `HttpTraceLayer`.
-otel = ["asnoryn-logging/otel", "asnoryn-http/otel"]
+otel = ["asnoryn-logging/otel", "asnoryn-http/otel", "asnoryn-queue?/otel", "asnoryn-scheduler?/otel"]
 # `ErrorField::from_validation` for errors from the `validator` crate.
 validator = ["asnoryn-http/validator"]
 # `asnoryn::http::client::HttpClient` for calling other services with the same
 # request id (and, with `otel`, the same trace).
 client = ["asnoryn-http/client"]
+# `asnoryn::queue`: RabbitMQ (and noop) with retry, DLX/DLQ, and the publishing
+# request's Mandatory values (and, with `otel`, trace) in the consumer.
+queue = ["dep:asnoryn-queue"]
+# `asnoryn::scheduler`: cron jobs, configurable from env, each run with its own
+# request id (and, with `otel`, trace).
+scheduler = ["dep:asnoryn-scheduler"]
 
 [[example]]
 name = "http_trace"
@@ -46,3 +54,11 @@ required-features = ["otel"]
 [[example]]
 name = "http_client"
 required-features = ["client"]
+
+[[example]]
+name = "queue"
+required-features = ["queue"]
+
+[[example]]
+name = "scheduler"
+required-features = ["scheduler"]

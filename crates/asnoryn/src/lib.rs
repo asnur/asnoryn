@@ -35,6 +35,12 @@ pub use asnoryn_logging as logging;
 /// Caching attributes: `#[remember(key = "topic:{id}", ttl = 60)]` and
 /// `#[forget(key = "topic:{id}")]`.
 pub use asnoryn_macros::{forget, remember};
+/// Message queues (RabbitMQ, noop) with retry and a dead letter queue.
+#[cfg(feature = "queue")]
+pub use asnoryn_queue as queue;
+/// Cron jobs, configurable from env.
+#[cfg(feature = "scheduler")]
+pub use asnoryn_scheduler as scheduler;
 
 pub use crate::app::Asnoryn;
 

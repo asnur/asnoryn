@@ -3,17 +3,19 @@ resolver = "3"
 members = ["crates/*", "macros"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/asnur/asnoryn"
 
 # Keep these versions in sync with `workspace.package.version` on each release.
 [workspace.dependencies]
-asnoryn-cache = { path = "crates/asnoryn-cache", version = "0.3.0" }
-asnoryn-config = { path = "crates/asnoryn-config", version = "0.3.0" }
-asnoryn-core = { path = "crates/asnoryn-core", version = "0.3.0" }
-asnoryn-database = { path = "crates/asnoryn-database", version = "0.3.0" }
-asnoryn-http = { path = "crates/asnoryn-http", version = "0.3.0" }
-asnoryn-logging = { path = "crates/asnoryn-logging", version = "0.3.0" }
-asnoryn-macros = { path = "macros", version = "0.3.0" }
+asnoryn-cache = { path = "crates/asnoryn-cache", version = "0.4.0" }
+asnoryn-config = { path = "crates/asnoryn-config", version = "0.4.0" }
+asnoryn-core = { path = "crates/asnoryn-core", version = "0.4.0" }
+asnoryn-database = { path = "crates/asnoryn-database", version = "0.4.0" }
+asnoryn-http = { path = "crates/asnoryn-http", version = "0.4.0" }
+asnoryn-logging = { path = "crates/asnoryn-logging", version = "0.4.0" }
+asnoryn-macros = { path = "macros", version = "0.4.0" }
+asnoryn-queue = { path = "crates/asnoryn-queue", version = "0.4.0" }
+asnoryn-scheduler = { path = "crates/asnoryn-scheduler", version = "0.4.0" }
