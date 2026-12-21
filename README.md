@@ -23,7 +23,7 @@ async fn main() -> asnoryn::Result<()> {
 ### Implemented
 
 - [x] **Core:** shared `AsnorynError` / `Result` types
-- [x] **Context:** request-scoped values readable anywhere in the request (`context::insert` / `context::get`), carried into spawned tasks with `in_current_context`, and selected headers forwarded to other services
+- [x] **Context:** request-scoped values readable anywhere in the request (`context::insert` / `context::get`), carried into spawned tasks with `in_current_context`, typed values built from request headers (`ContextLayer::extract`), and selected headers forwarded to other services
 - [x] **Config**
   - [x] Bind env vars into any `serde::Deserialize` struct (`Config::load`, `Config::load_prefixed`)
   - [x] Required, optional (`Option<T>`) and defaulted (`#[serde(default)]`) fields
@@ -473,17 +473,31 @@ let tenant: Option<TenantId> = context::get();
 
 The SDK keeps its own values there too: `RequestId::current()` and `UserId::current()` read the context.
 
+Values that come from request headers are best filled by `ContextLayer`, in one place, instead of a middleware of your own:
+
 ```rust
-use asnoryn::http::middleware::{ContextLayer, RequestIdLayer, RequireUserIdLayer};
+use asnoryn::http::middleware::{ContextLayer, RequestIdLayer};
+
+#[derive(Clone)]
+struct Locale(String);
+
+impl Locale {
+    fn from_headers(headers: &HeaderMap) -> Self { /* read accept-language */ }
+}
 
 let app = Router::new()
     .route("/orders/{id}", get(show_order))
-    .layer(ContextLayer::new().forward_headers(["x-user-id", "accept-language"]))
+    .layer(
+        ContextLayer::new()
+            .forward_headers(["x-user-id", "accept-language"]) // sent on by HttpClient
+            .extract(Locale::from_headers),                    // context::get::<Locale>()
+    )
     .layer(RequestIdLayer::new());
 ```
 
 - `RequestIdLayer`, `RequireUserIdLayer` and `ContextLayer` all open the context; without any of them, `context::insert` returns `false` and stores nothing.
 - `ContextLayer::forward_headers` captures the listed headers from the incoming request, and `HttpClient` sends them on every call to another service.
+- `ContextLayer::extract` stores the value its function builds from the request headers, before the handler runs. Call it once per type. It is independent of `forward_headers`: a header can be read by your code without being sent on, and the other way round.
 - Values are keyed by type, one value per type: wrap plain values in your own type (`TenantId` rather than `String`). Read values must be `Clone`.
 - The context follows the request across `.await`. A `tokio::spawn`ed task runs elsewhere; carry the context (and the log span) along:
 
