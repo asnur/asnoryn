@@ -57,6 +57,18 @@ pub trait CacheStore: Send + Sync {
     /// `ttl: None` keeps the value until it is deleted or evicted.
     async fn set(&self, key: &str, value: &str, ttl: Option<Duration>) -> Result<()>;
 
+    /// Replace the time to live of an existing key; `false` if the key does not exist.
+    /// Memcached counts whole seconds, so a fraction is rounded up there.
+    ///
+    /// The default returns an error, so custom drivers written before this method
+    /// existed still compile.
+    async fn expire(&self, _key: &str, _ttl: Duration) -> Result<bool> {
+        Err(AsnorynError::Cache(format!(
+            "the {} driver does not support expire",
+            self.name()
+        )))
+    }
+
     /// Deleting a missing key is not an error.
     async fn delete(&self, key: &str) -> Result<()>;
 }
@@ -109,6 +121,8 @@ mod tests {
 
         cache.set("asnoryn:test", "hello", None).await.unwrap();
         assert_eq!(cache.get("asnoryn:test").await.unwrap(), None);
+        let ttl = Duration::from_secs(1);
+        assert!(!cache.expire("asnoryn:test", ttl).await.unwrap());
         cache.delete("asnoryn:test").await.unwrap();
     }
 
@@ -129,6 +143,13 @@ mod tests {
         cache.delete("asnoryn:test").await.unwrap();
         assert_eq!(cache.get("asnoryn:test").await.unwrap(), None);
         cache.delete("asnoryn:test").await.unwrap();
+
+        let ttl = Duration::from_millis(500);
+        assert!(!cache.expire("asnoryn:test", ttl).await.unwrap());
+        cache.set("asnoryn:test", "hello", None).await.unwrap();
+        assert!(cache.expire("asnoryn:test", ttl).await.unwrap());
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(cache.get("asnoryn:test").await.unwrap(), None);
     }
 
     #[tokio::test]

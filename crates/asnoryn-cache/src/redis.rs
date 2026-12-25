@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use asnoryn_core::error::{AsnorynError, Result};
 use async_trait::async_trait;
-use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
+use redis::{AsyncCommands, SetExpiry, SetOptions};
 
 use crate::{CacheStore, cache_error};
 
@@ -52,11 +52,24 @@ impl CacheStore for RedisCache {
     async fn set(&self, key: &str, value: &str, ttl: Option<Duration>) -> Result<()> {
         let mut conn = self.conn.clone();
         match ttl {
+            // One command, so a lost connection cannot leave the key without its TTL.
             // Milliseconds, so a TTL under 1s is not rounded to 0, which Redis rejects.
-            Some(ttl) => conn.pset_ex::<_, _, ()>(key, value, ttl_millis(ttl)).await,
+            Some(ttl) => {
+                let options = SetOptions::default().with_expiration(SetExpiry::PX(ttl_millis(ttl)));
+                conn.set_options::<_, _, ()>(key, value, options).await
+            }
             None => conn.set::<_, _, ()>(key, value).await,
         }
         .map_err(cache_error)
+    }
+
+    async fn expire(&self, key: &str, ttl: Duration) -> Result<bool> {
+        let ttl = i64::try_from(ttl_millis(ttl)).unwrap_or(i64::MAX);
+        self.conn
+            .clone()
+            .pexpire::<_, bool>(key, ttl)
+            .await
+            .map_err(cache_error)
     }
 
     async fn delete(&self, key: &str) -> Result<()> {

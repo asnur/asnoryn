@@ -34,6 +34,11 @@ impl Cache {
         Self::store()?.set(key, value, ttl).await
     }
 
+    /// Replace the time to live of an existing key; `false` if the key does not exist.
+    pub async fn expire(key: &str, ttl: Duration) -> Result<bool> {
+        Self::store()?.expire(key, ttl).await
+    }
+
     pub async fn delete(key: &str) -> Result<()> {
         Self::store()?.delete(key).await
     }

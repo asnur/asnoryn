@@ -27,6 +27,10 @@ impl CacheStore for NoopCache {
         Ok(())
     }
 
+    async fn expire(&self, _key: &str, _ttl: Duration) -> Result<bool> {
+        Ok(false)
+    }
+
     async fn delete(&self, _key: &str) -> Result<()> {
         Ok(())
     }
