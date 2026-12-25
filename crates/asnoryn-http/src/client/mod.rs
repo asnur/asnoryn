@@ -21,7 +21,7 @@
 //!     .await?;
 //! ```
 
-use std::fmt::Display;
+use std::fmt::{self, Display};
 use std::time::{Duration, Instant};
 
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
@@ -41,7 +41,7 @@ const DEFAULT_TIMEOUT_SECS: u64 = 30;
 /// Can be bound from env, e.g. `Config::load_prefixed::<HttpClientConfig>("USER_SERVICE_")`
 /// reads `USER_SERVICE_BASE_URL`, `USER_SERVICE_TIMEOUT_SECS` and
 /// `USER_SERVICE_FORWARD_HEADERS`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct HttpClientConfig {
     /// Prepended to relative paths, e.g. `http://user-service:8080`.
     #[serde(default)]
@@ -51,6 +51,22 @@ pub struct HttpClientConfig {
     /// See [`HttpClientBuilder::forward_headers`]; `false` for third-party APIs.
     #[serde(default = "default_forward_headers")]
     pub forward_headers: bool,
+}
+
+/// Hides `base_url`, which may carry credentials (`http://user:password@host`).
+impl fmt::Debug for HttpClientConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpClientConfig")
+            .field("base_url", &redacted(&self.base_url))
+            .field("timeout_secs", &self.timeout_secs)
+            .field("forward_headers", &self.forward_headers)
+            .finish()
+    }
+}
+
+/// Still shows whether a URL is set.
+fn redacted(url: &Option<String>) -> Option<&'static str> {
+    url.as_ref().map(|_| "<redacted>")
 }
 
 fn default_timeout_secs() -> u64 {
@@ -69,13 +85,25 @@ fn default_forward_headers() -> bool {
 /// and [`with_forward_headers`](Self::with_forward_headers), like
 /// `WebClientFactory.Create(option)` in Go: the derived clients keep the shared
 /// connection pool, so building one on every call costs only a clone.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpClient {
     inner: reqwest::Client,
     base_url: Option<String>,
     forward_headers: bool,
     /// Per-call timeout set by `with_timeout`; otherwise the pool's own applies.
     timeout: Option<Duration>,
+}
+
+/// Hides `base_url`, like [`HttpClientConfig`].
+impl fmt::Debug for HttpClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpClient")
+            .field("inner", &self.inner)
+            .field("base_url", &redacted(&self.base_url))
+            .field("forward_headers", &self.forward_headers)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 impl HttpClient {

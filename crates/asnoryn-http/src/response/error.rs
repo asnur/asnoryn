@@ -43,6 +43,23 @@ pub trait HttpError: Display {
     }
 }
 
+/// SDK errors (database, cache, config) are internal: the client gets a generic
+/// `500` without the details, so log the error before responding with it.
+impl HttpError for asnoryn_core::error::AsnorynError {
+    fn status_code(&self) -> StatusCode {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+
+    fn message(&self) -> String {
+        "Something went wrong, please try again later.".to_string()
+    }
+
+    /// Not `Display`, which carries the internal details.
+    fn error_code(&self) -> String {
+        "err_internal_server".to_string()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ErrorBody {
     pub message_title: String,

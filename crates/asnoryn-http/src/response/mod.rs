@@ -194,6 +194,18 @@ mod tests {
     }
 
     #[test]
+    fn sdk_error_is_a_generic_500() {
+        let error =
+            asnoryn_core::error::AsnorynError::Database("password authentication failed".into());
+        let response = JsonResponse::error(&error);
+
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = to_json(&response);
+        assert_eq!(body["error"]["error_code"], "err_internal_server");
+        assert!(!body.to_string().contains("password"), "{body}");
+    }
+
+    #[test]
     fn first_field_error_becomes_message() {
         let body = to_json(&JsonResponse::error(&AppError::Invalid));
 

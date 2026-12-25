@@ -159,6 +159,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn expire_is_an_error_for_a_driver_without_it() {
+        let cache: &dyn CacheStore = &Memory::default();
+
+        let err = cache
+            .expire("topic:1", Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("memory driver"), "{err}");
+    }
+
+    #[tokio::test]
     async fn remember_loads_once_then_hits() {
         let cache: &dyn CacheStore = &Memory::default();
         let loads = AtomicUsize::new(0);

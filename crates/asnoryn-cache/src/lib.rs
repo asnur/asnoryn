@@ -26,12 +26,22 @@ pub enum Driver {
 /// reads `CACHE_DRIVER` and `CACHE_URL`.
 ///
 /// URL format: `redis://127.0.0.1:6379` or `tcp://127.0.0.1:11211` (memcached).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct CacheConfig {
     pub driver: Driver,
     /// Not needed for the `noop` driver.
     #[serde(default)]
     pub url: String,
+}
+
+/// Hides `url`, which may carry the password.
+impl std::fmt::Debug for CacheConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CacheConfig")
+            .field("driver", &self.driver)
+            .field("url", &"<redacted>")
+            .finish()
+    }
 }
 
 /// Implement this to add a custom cache driver.
@@ -46,6 +56,18 @@ pub trait CacheStore: Send + Sync {
 
     /// `ttl: None` keeps the value until it is deleted or evicted.
     async fn set(&self, key: &str, value: &str, ttl: Option<Duration>) -> Result<()>;
+
+    /// Replace the time to live of an existing key; `false` if the key does not exist.
+    /// Memcached counts whole seconds, so a fraction is rounded up there.
+    ///
+    /// The default returns an error, so custom drivers written before this method
+    /// existed still compile.
+    async fn expire(&self, _key: &str, _ttl: Duration) -> Result<bool> {
+        Err(AsnorynError::Cache(format!(
+            "the {} driver does not support expire",
+            self.name()
+        )))
+    }
 
     /// Deleting a missing key is not an error.
     async fn delete(&self, key: &str) -> Result<()>;
@@ -82,6 +104,15 @@ mod tests {
         assert!(result.is_err_and(|e| e.to_string().contains("Redis")));
     }
 
+    #[test]
+    fn debug_hides_url() {
+        let debug = format!(
+            "{:?}",
+            config(Driver::Redis, "redis://:s3cret@127.0.0.1:6379")
+        );
+        assert!(!debug.contains("s3cret"), "{debug}");
+    }
+
     #[tokio::test]
     async fn noop_never_stores() {
         let cache = connect(&config(Driver::Noop, "")).await.unwrap();
@@ -90,6 +121,8 @@ mod tests {
 
         cache.set("asnoryn:test", "hello", None).await.unwrap();
         assert_eq!(cache.get("asnoryn:test").await.unwrap(), None);
+        let ttl = Duration::from_secs(1);
+        assert!(!cache.expire("asnoryn:test", ttl).await.unwrap());
         cache.delete("asnoryn:test").await.unwrap();
     }
 
@@ -110,6 +143,13 @@ mod tests {
         cache.delete("asnoryn:test").await.unwrap();
         assert_eq!(cache.get("asnoryn:test").await.unwrap(), None);
         cache.delete("asnoryn:test").await.unwrap();
+
+        let ttl = Duration::from_millis(500);
+        assert!(!cache.expire("asnoryn:test", ttl).await.unwrap());
+        cache.set("asnoryn:test", "hello", None).await.unwrap();
+        assert!(cache.expire("asnoryn:test", ttl).await.unwrap());
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(cache.get("asnoryn:test").await.unwrap(), None);
     }
 
     #[tokio::test]

@@ -46,7 +46,7 @@ async fn main() -> asnoryn::Result<()> {
   - [x] Redis driver (auto-reconnect)
   - [x] Memcached driver
   - [x] Noop driver
-  - [x] `get` / `set` with TTL / `delete` / `ping`
+  - [x] `get` / `set` with TTL / `expire` / `delete` / `ping`
 - [x] **Facades:** `Config`, `Log`, `DB`, `Cache`, plus the `Asnoryn` bootstrapper
 - [x] **HTTP middleware** (tower layers, works with axum / tonic / hyper)
   - [x] HTTP tracing: one server span per request named after its route, OpenTelemetry semantic fields, status and latency log, 5xx marked as errors
@@ -92,7 +92,7 @@ Each crate can be used on its own. Most apps only need `asnoryn`.
 
 ```toml
 [dependencies]
-asnoryn = { version = "0.3", features = ["otel"] } # features are optional, see below
+asnoryn = { version = "0.4", features = ["otel"] } # features are optional, see below
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde = { version = "1", features = ["derive"] }   # only if you bind your own config structs
 ```
@@ -263,6 +263,7 @@ use asnoryn::prelude::*;
 
 Cache::set("user:1", "asnur", Some(Duration::from_secs(60))).await?;
 let name: Option<String> = Cache::get("user:1").await?;
+Cache::expire("user:1", Duration::from_secs(300)).await?; // new TTL; false if the key is missing
 Cache::delete("user:1").await?;
 ```
 
@@ -440,6 +441,8 @@ impl IntoResponse for AppError {
 ```
 
 When `fields()` is not empty, the first reason becomes `message`. `ErrorField::from_validation` needs the `validator` feature: `asnoryn = { version = "...", features = ["validator"] }`.
+
+`AsnorynError` already implements `HttpError` as a generic `500` (`err_internal_server`) that hides the internal details, so an app error can wrap it: `AppError::Internal(e) => e.status_code()`. Log the error before responding, since the details are not in the response.
 
 ### HTTP requests
 
