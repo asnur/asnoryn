@@ -11,6 +11,9 @@ pub enum AsnorynError {
 
     #[error("Logging error: {0}")]
     Logging(String),
+
+    #[error("Queue error: {0}")]
+    Queue(String),
 }
 
 pub type Result<T> = std::result::Result<T, AsnorynError>;

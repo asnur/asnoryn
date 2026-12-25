@@ -4,9 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Shared error and result types for the Asnoryn SDK"
-keywords = ["asnoryn", "error"]
+description = "Shared error types and the request-scoped Context of the Asnoryn SDK"
+keywords = ["asnoryn", "error", "context"]
 categories = ["rust-patterns"]
 
 [dependencies]
+pin-project-lite = "0.2.19"
 thiserror = "2.0.21"
+
+[dev-dependencies]
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "time"] }

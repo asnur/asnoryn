@@ -1,0 +1,31 @@
+[package]
+name = "asnoryn-queue"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Queues for the Asnoryn SDK: RabbitMQ with retry, DLX/DLQ, trace and request id propagation"
+keywords = ["asnoryn", "queue", "rabbitmq", "amqp", "dlq"]
+categories = ["asynchronous", "network-programming"]
+
+[dependencies]
+asnoryn-core.workspace = true
+async-trait = "0.1.92"
+futures-lite = "2.7.0"
+lapin = "4.13.0"
+opentelemetry = { version = "0.33", optional = true }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.55.0", features = ["rt", "sync", "time"] }
+tracing = "0.1.45"
+tracing-opentelemetry = { version = "0.34", optional = true }
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[dev-dependencies]
+opentelemetry_sdk = { version = "0.33", features = ["testing"] }
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "time"] }
+tracing-subscriber = "0.3.24"
+
+[features]
+# Publish with `traceparent` and continue the producer's trace when consuming.
+otel = ["dep:opentelemetry", "dep:tracing-opentelemetry"]

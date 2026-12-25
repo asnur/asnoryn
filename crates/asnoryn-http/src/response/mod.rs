@@ -220,17 +220,19 @@ mod tests {
         let outside = parse(JsonResponse::ok(1).to_json().unwrap());
         assert_eq!(outside["metadata"], json!({}));
 
-        let id = RequestId::from_static("abc-123");
-        let _current = crate::middleware::CurrentGuard::enter(&id);
+        let context = asnoryn_core::context::Context::new();
+        context.insert(RequestId::from_static("abc-123"));
 
-        let list = JsonResponse::ok(vec![1]).with_metadata(Metadata::paginate(1, 10, 1));
-        assert_eq!(
-            parse(list.to_json().unwrap())["metadata"],
-            json!({ "page": 1, "limit": 10, "total_data": 1, "total_page": 1, "request_id": "abc-123" })
-        );
+        context.enter(|| {
+            let list = JsonResponse::ok(vec![1]).with_metadata(Metadata::paginate(1, 10, 1));
+            assert_eq!(
+                parse(list.to_json().unwrap())["metadata"],
+                json!({ "page": 1, "limit": 10, "total_data": 1, "total_page": 1, "request_id": "abc-123" })
+            );
 
-        let error = parse(JsonResponse::error(&AppError::NotFound).to_json().unwrap());
-        assert_eq!(error["metadata"], json!({ "request_id": "abc-123" }));
+            let error = parse(JsonResponse::error(&AppError::NotFound).to_json().unwrap());
+            assert_eq!(error["metadata"], json!({ "request_id": "abc-123" }));
+        });
     }
 
     #[cfg(feature = "axum")]
