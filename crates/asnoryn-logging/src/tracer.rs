@@ -1,3 +1,4 @@
+use std::fmt;
 use std::time::Duration;
 
 use asnoryn_core::error::{AsnorynError, Result};
@@ -17,7 +18,7 @@ use tracing_subscriber::registry::LookupSpan;
 /// Can be bound from env, e.g. `Config::load_prefixed::<TracingConfig>("TRACING_")`
 /// reads `TRACING_ENABLED`, `TRACING_ENDPOINT`, `TRACING_SERVICE_NAME`, ...
 /// Every field has a default, and export is off unless `enabled` is set.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct TracingConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -37,6 +38,20 @@ pub struct TracingConfig {
     /// `service.version` in the trace backend; left out when empty.
     #[serde(default)]
     pub service_version: String,
+}
+
+/// Hides `endpoint`, which may carry credentials (`http://user:password@host`).
+impl fmt::Debug for TracingConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TracingConfig")
+            .field("enabled", &self.enabled)
+            .field("endpoint", &"<redacted>")
+            .field("timeout_secs", &self.timeout_secs)
+            .field("sample_rate", &self.sample_rate)
+            .field("service_name", &self.service_name)
+            .field("service_version", &self.service_version)
+            .finish()
+    }
 }
 
 fn default_endpoint() -> String {
@@ -194,6 +209,16 @@ mod tests {
         let tracer = Tracer::new(&TracingConfig::default()).unwrap();
         assert!(!tracer.is_enabled());
         tracer.shutdown().unwrap();
+    }
+
+    #[test]
+    fn debug_hides_endpoint() {
+        let config = TracingConfig {
+            endpoint: "http://app:s3cret@collector:4318".to_string(),
+            ..Default::default()
+        };
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("s3cret"), "{debug}");
     }
 
     #[test]

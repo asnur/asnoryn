@@ -27,6 +27,7 @@ mod noop;
 pub mod rabbitmq;
 mod typed;
 
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -48,13 +49,23 @@ pub enum Driver {
 
 /// Can be bound from env, e.g. `Config::load_prefixed::<QueueConfig>("QUEUE_")`
 /// reads `QUEUE_DRIVER` and `QUEUE_URL`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct QueueConfig {
     pub driver: Driver,
     /// e.g. `amqp://guest:guest@localhost:5672/%2f` (`%2f` is the default vhost `/`).
     /// Not needed for the `noop` driver.
     #[serde(default)]
     pub url: String,
+}
+
+/// Hides `url`, which usually carries the password.
+impl fmt::Debug for QueueConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QueueConfig")
+            .field("driver", &self.driver)
+            .field("url", &"<redacted>")
+            .finish()
+    }
 }
 
 /// A consumed message, handed to the consumer's handler.
@@ -167,4 +178,19 @@ pub async fn connect(config: &QueueConfig) -> Result<Queue> {
         Driver::Rabbitmq => Arc::new(RabbitMq::connect(&config.url).await?),
         Driver::Noop => Arc::new(NoopQueue),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_hides_url() {
+        let config = QueueConfig {
+            driver: Driver::Rabbitmq,
+            url: "amqp://app:s3cret@localhost:5672/%2f".to_string(),
+        };
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("s3cret"), "{debug}");
+    }
 }

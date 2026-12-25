@@ -337,3 +337,17 @@ async fn invalid_url_is_an_error_not_a_panic() {
 }
 
 // The trace propagation test lives in tests/client_trace.rs (its own binary).
+
+#[test]
+fn debug_hides_base_url() {
+    let config = HttpClientConfig {
+        base_url: Some("http://app:s3cret@user-service".to_string()),
+        timeout_secs: 1,
+        forward_headers: true,
+    };
+    let client = HttpClient::from_config(&config).unwrap();
+
+    for debug in [format!("{config:?}"), format!("{client:?}")] {
+        assert!(!debug.contains("s3cret"), "{debug}");
+    }
+}
